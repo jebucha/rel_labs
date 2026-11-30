@@ -3,9 +3,27 @@
 # Input handling and validation
 # ---------------------------------------------------------------------------
 
+# Survey answers can arrive capitalized, padded, or as a one-item list (multi-select)
+- name: Normalize libvirt_vm_state
+  ansible.builtin.set_fact:
+    _libvirt_vm_state: >-
+      {{ ((libvirt_vm_state | first)
+          if (libvirt_vm_state is sequence and libvirt_vm_state is not string and libvirt_vm_state | length == 1)
+          else libvirt_vm_state) | string | trim | lower }}
+
+- name: Validate libvirt_vm_state
+  ansible.builtin.assert:
+    that:
+      - _libvirt_vm_state in ['present', 'absent']
+    fail_msg: >-
+      libvirt_vm_state must be 'present' or 'absent'; received
+      '{{ libvirt_vm_state }}' (type {{ libvirt_vm_state | type_debug }}).
+      Check the job template's extra vars and survey for this variable.
+    quiet: true
+
 - name: Require public_key from the job template credential
   when:
-    - libvirt_vm_state == 'present'
+    - _libvirt_vm_state == 'present'
     - libvirt_vm_users_yaml | default('') | trim | length == 0
   ansible.builtin.assert:
     that:
@@ -14,8 +32,8 @@
       - public_key | trim | length > 0
       - >-
         not (libvirt_vm_public_key_b64 | bool) or
-        ((public_key | regex_replace('\\s', '')) is match('^[A-Za-z0-9+/]+={0,2}$')
-         and (public_key | regex_replace('\\s', '') | length) % 4 == 0)
+        ((public_key | split | join) is match('^[A-Za-z0-9+/]+={0,2}$')
+         and (public_key | split | join | length) % 4 == 0)
     fail_msg: >-
       public_key is missing or not valid base64. Attach the "SSH Public Key" credential to
       this job template (it injects the public_key extra var), check that the stored value is
@@ -41,21 +59,25 @@
          | combine({'mac': {'address': libvirt_vm_mac | lower}} if (libvirt_vm_mac | default('') | length > 0) else {}) }}
     _libvirt_vm_key_regex: '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s'
 
-- name: Validate common inputs
+- name: Validate libvirt_vm_name
   ansible.builtin.assert:
     that:
-      - libvirt_vm_state in ['present', 'absent']
       - libvirt_vm_name is string
       - libvirt_vm_name is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$')
-      - libvirt_vm_disk_path != libvirt_vm_template
     fail_msg: >-
-      Invalid input: libvirt_vm_state must be present|absent, libvirt_vm_name must match
-      ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ (got '{{ libvirt_vm_name }}'), and the VM disk
-      path must not be the template.
+      libvirt_vm_name must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$; received
+      '{{ libvirt_vm_name }}' (type {{ libvirt_vm_name | type_debug }}).
+    quiet: true
+
+- name: Validate disk path is not the template
+  ansible.builtin.assert:
+    that:
+      - libvirt_vm_disk_path != libvirt_vm_template
+    fail_msg: "VM disk path {{ libvirt_vm_disk_path }} must not be the template image."
     quiet: true
 
 - name: Validate create inputs
-  when: libvirt_vm_state == 'present'
+  when: _libvirt_vm_state == 'present'
   ansible.builtin.assert:
     that:
       - libvirt_vm_memory_mb | int >= 1024
@@ -70,7 +92,7 @@
     quiet: true
 
 - name: Validate network inputs
-  when: libvirt_vm_state == 'present'
+  when: _libvirt_vm_state == 'present'
   ansible.builtin.assert:
     that:
       - libvirt_vm_network_type in ['bridge', 'network']
@@ -86,7 +108,7 @@
     quiet: true
 
 - name: Validate each user
-  when: libvirt_vm_state == 'present'
+  when: _libvirt_vm_state == 'present'
   ansible.builtin.assert:
     that:
       - item is mapping
@@ -97,7 +119,7 @@
       - item.ssh_authorized_keys is not string
       - item.ssh_authorized_keys | length > 0
       - item.ssh_authorized_keys | select('match', _libvirt_vm_key_regex) | list | length == item.ssh_authorized_keys | length
-      - item.ssh_authorized_keys | select('search', '[\\r\\n]') | list | length == 0
+      - (item.ssh_authorized_keys | join(' ')).splitlines() | length == 1
       - item.groups is not defined or (item.groups is sequence and item.groups is not string)
     fail_msg: >-
       User entry invalid: {{ item.name | default('<missing name>') }}. Each user needs a
@@ -124,7 +146,7 @@
 # ---------------------------------------------------------------------------
 
 - name: Create VM
-  when: libvirt_vm_state == 'present'
+  when: _libvirt_vm_state == 'present'
   block:
     - name: Fail if VM already exists
       when: _libvirt_vm_exists and libvirt_vm_fail_if_exists | bool
@@ -214,7 +236,10 @@
           user_data: "{{ lookup('ansible.builtin.template', 'user-data.j2') }}"
       register: _libvirt_vm_install
 
-    # agent output includes lo (127.0.0.1); keep the first non-loopback IPv4
+    # agent output includes lo (127.0.0.1); keep the first non-loopback IPv4.
+    # Regexes here avoid backslashes on purpose: Ansible un-escapes "\\s" in bare
+    # expressions (until/when) but not inside ">-" + "{{ }}" blocks, so one regex
+    # written with escapes behaves differently between tasks.
     - name: Wait for VM IPv4 address ({{ _libvirt_vm_ip_source }})
       when:
         - libvirt_vm_wait_for_ssh | bool
@@ -228,7 +253,7 @@
         _libvirt_vm_ifaddr.rc == 0 and
         (_libvirt_vm_ifaddr.stdout
          | regex_findall('ipv4 +([0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3})')
-         | reject('match', '^127[.]')
+         | reject('match', '^127[.]') | list | length > 0)
       retries: "{{ libvirt_vm_ip_retries | int }}"
       delay: "{{ libvirt_vm_ip_delay | int }}"
 
@@ -239,8 +264,8 @@
         - >-
           _libvirt_vm_ifaddr.rc != 0 or
           (_libvirt_vm_ifaddr.stdout
-           | regex_findall('ipv4\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)')
-           | reject('match', '^127\\.') | list | length == 0)
+           | regex_findall('ipv4 +([0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3})')
+           | reject('match', '^127[.]') | list | length == 0)
       ansible.builtin.fail:
         msg: >-
           No IPv4 address for {{ libvirt_vm_name }} via '{{ _libvirt_vm_ip_source }}' after
@@ -255,8 +280,8 @@
       ansible.builtin.set_fact:
         libvirt_vm_ip: >-
           {{ _libvirt_vm_ifaddr.stdout
-             | regex_findall('ipv4\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)')
-             | reject('match', '^127\\.') | first }}
+             | regex_findall('ipv4 +([0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3})')
+             | reject('match', '^127[.]') | first }}
 
     - name: Wait for SSH on VM
       when:
@@ -289,7 +314,7 @@
 # ---------------------------------------------------------------------------
 
 - name: Destroy VM
-  when: libvirt_vm_state == 'absent'
+  when: _libvirt_vm_state == 'absent'
   block:
     - name: Get VM power state
       when: _libvirt_vm_exists
