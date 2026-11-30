@@ -184,6 +184,7 @@
       community.libvirt.virt_install:
         name: "{{ libvirt_vm_name }}"
         state: present
+        autostart: true
         uri: "{{ libvirt_vm_uri }}"
         import: true
         memory: "{{ libvirt_vm_memory_mb | int }}"
