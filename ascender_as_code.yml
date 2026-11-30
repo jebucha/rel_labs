@@ -41,6 +41,7 @@
         playbook: "create_rocky_vm.yml"
         credentials:
           - ascender_machine_key
+          - ascender_2026_keypair
         allow_simultaneous: false
         ask_job_type_on_launch: true
         survey_enabled: true

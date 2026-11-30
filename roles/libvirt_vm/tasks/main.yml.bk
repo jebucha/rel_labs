@@ -10,6 +10,15 @@
       {{ (libvirt_vm_users_yaml | from_yaml)
          if (libvirt_vm_users_yaml | default('') | trim | length > 0)
          else libvirt_vm_users }}
+    _libvirt_vm_ip_source: >-
+      {{ libvirt_vm_ip_source
+         if (libvirt_vm_ip_source | default('') | length > 0)
+         else ('agent' if libvirt_vm_network_type == 'bridge' else 'lease') }}
+    _libvirt_vm_net_entry: >-
+      {{ ({'bridge': libvirt_vm_bridge} if libvirt_vm_network_type == 'bridge'
+          else {'network': libvirt_vm_network})
+         | combine({'model': {'type': 'virtio'}})
+         | combine({'mac': {'address': libvirt_vm_mac | lower}} if (libvirt_vm_mac | default('') | length > 0) else {}) }}
     _libvirt_vm_key_regex: '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s'
 
 - name: Validate common inputs
@@ -38,6 +47,22 @@
     fail_msg: >-
       Need memory >= 1024 MiB, vcpus >= 1, disk >= 20 GiB (template size), and at least
       one user in libvirt_vm_users / libvirt_vm_users_yaml.
+    quiet: true
+
+- name: Validate network inputs
+  when: libvirt_vm_state == 'present'
+  ansible.builtin.assert:
+    that:
+      - libvirt_vm_network_type in ['bridge', 'network']
+      - _libvirt_vm_ip_source in ['agent', 'lease']
+      - libvirt_vm_network_type == 'network' or libvirt_vm_bridge in libvirt_vm_allowed_bridges
+      - libvirt_vm_mac | default('') | length == 0 or (libvirt_vm_mac | lower) is match('^52:54:00(:[0-9a-f]{2}){3}$')
+      - not (libvirt_vm_network_type == 'bridge' and _libvirt_vm_ip_source == 'lease')
+    fail_msg: >-
+      Network input invalid: type must be bridge|network (got '{{ libvirt_vm_network_type }}');
+      bridge must be one of {{ libvirt_vm_allowed_bridges }} (got '{{ libvirt_vm_bridge }}');
+      MAC, if set, must be 52:54:00:xx:xx:xx (got '{{ libvirt_vm_mac }}');
+      ip_source 'lease' only works with libvirt networks, not bridges.
     quiet: true
 
 - name: Validate each user
@@ -85,6 +110,30 @@
       ansible.builtin.fail:
         msg: "VM '{{ libvirt_vm_name }}' already exists on {{ inventory_hostname }}."
 
+    - name: Check host bridge exists
+      when: libvirt_vm_network_type == 'bridge'
+      ansible.builtin.stat:
+        path: "/sys/class/net/{{ libvirt_vm_bridge }}/bridge"
+      register: _libvirt_vm_bridge_stat
+
+    - name: Fail if host bridge is missing
+      when:
+        - libvirt_vm_network_type == 'bridge'
+        - not _libvirt_vm_bridge_stat.stat.exists
+      ansible.builtin.fail:
+        msg: "Bridge '{{ libvirt_vm_bridge }}' does not exist (or is not a bridge) on {{ inventory_hostname }}."
+
+    - name: Check libvirt network is active
+      when: libvirt_vm_network_type == 'network'
+      ansible.builtin.command:
+        argv: [virsh, -c, "{{ libvirt_vm_uri }}", net-info, "{{ libvirt_vm_network }}"]
+      register: _libvirt_vm_net_info
+      changed_when: false
+      failed_when: >-
+        _libvirt_vm_net_info.rc != 0 or
+        _libvirt_vm_net_info.stdout is not search('Active:\s+yes')
+      check_mode: false
+
     - name: Check template image
       ansible.builtin.stat:
         path: "{{ libvirt_vm_template }}"
@@ -130,32 +179,62 @@
             backing_format: qcow2
             bus: virtio
         networks:
-          - network: "{{ libvirt_vm_network }}"
-            model:
-              type: virtio
+          - "{{ _libvirt_vm_net_entry }}"
+        # virtio-serial channel for qemu-guest-agent (installed in the template);
+        # required for IP discovery on bridged interfaces
+        channel:
+          value: unix
+          target:
+            type: virtio
+            name: org.qemu.guest_agent.0
         cloud_init:
           meta_data: "{{ lookup('ansible.builtin.template', 'meta-data.j2') }}"
           user_data: "{{ lookup('ansible.builtin.template', 'user-data.j2') }}"
       register: _libvirt_vm_install
 
-    - name: Wait for DHCP lease
+    # agent output includes lo (127.0.0.1); keep the first non-loopback IPv4
+    - name: Wait for VM IPv4 address ({{ _libvirt_vm_ip_source }})
       when:
         - libvirt_vm_wait_for_ssh | bool
         - not ansible_check_mode
       ansible.builtin.command:
-        argv: [virsh, -c, "{{ libvirt_vm_uri }}", domifaddr, "{{ libvirt_vm_name }}", --source, lease]
+        argv: [virsh, -c, "{{ libvirt_vm_uri }}", domifaddr, "{{ libvirt_vm_name }}", --source, "{{ _libvirt_vm_ip_source }}"]
       register: _libvirt_vm_ifaddr
       changed_when: false
-      until: _libvirt_vm_ifaddr.stdout is search('ipv4\s+\d+\.\d+\.\d+\.\d+')
+      failed_when: false
+      until: >-
+        _libvirt_vm_ifaddr.rc == 0 and
+        (_libvirt_vm_ifaddr.stdout
+         | regex_findall('ipv4\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)')
+         | reject('match', '^127\\.') | list | length > 0)
       retries: "{{ libvirt_vm_ip_retries | int }}"
       delay: "{{ libvirt_vm_ip_delay | int }}"
+
+    - name: Fail if no IPv4 address was reported
+      when:
+        - libvirt_vm_wait_for_ssh | bool
+        - not ansible_check_mode
+        - >-
+          _libvirt_vm_ifaddr.rc != 0 or
+          (_libvirt_vm_ifaddr.stdout
+           | regex_findall('ipv4\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)')
+           | reject('match', '^127\\.') | list | length == 0)
+      ansible.builtin.fail:
+        msg: >-
+          No IPv4 address for {{ libvirt_vm_name }} via '{{ _libvirt_vm_ip_source }}' after
+          {{ (libvirt_vm_ip_retries | int) * (libvirt_vm_ip_delay | int) }}s.
+          virsh said: {{ _libvirt_vm_ifaddr.stderr | default('') | trim }}
+          (agent: check qemu-guest-agent is running; bridge: check DHCP on the bridged LAN)
 
     - name: Extract VM IP address
       when:
         - libvirt_vm_wait_for_ssh | bool
         - not ansible_check_mode
       ansible.builtin.set_fact:
-        libvirt_vm_ip: "{{ _libvirt_vm_ifaddr.stdout | regex_search('ipv4\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)', '\\1') | first }}"
+        libvirt_vm_ip: >-
+          {{ _libvirt_vm_ifaddr.stdout
+             | regex_findall('ipv4\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)')
+             | reject('match', '^127\\.') | first }}
 
     - name: Wait for SSH on VM
       when:

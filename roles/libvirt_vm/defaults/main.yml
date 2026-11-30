@@ -12,7 +12,7 @@ libvirt_vm_vcpus: 2
 libvirt_vm_disk_gb: 30                   # overlay size; must be >= template's 20G
 
 # --- Template / storage ------------------------------------------------------
-libvirt_vm_pool_dir: /vmstore/vms
+libvirt_vm_pool_dir: /var/lib/libvirt/images
 libvirt_vm_template: "{{ libvirt_vm_pool_dir }}/rocky10-template-10.3-20261112.0.qcow2"
 libvirt_vm_disk_path: "{{ libvirt_vm_pool_dir }}/{{ libvirt_vm_name }}.qcow2"
 
@@ -36,12 +36,30 @@ libvirt_vm_network: default              # used only when libvirt_vm_network_typ
 libvirt_vm_mac: ""                       # empty = libvirt generates a 52:54:00:xx:xx:xx address
 
 # --- Users (cloud-init) ------------------------------------------------------
+# Default: one admin user whose keys come from {{ public_key }}, injected by the
+# "SSH Public Key" custom credential attached to the Ascender job template.
+# public_key may hold one key or several (one per line). The credential stores it
+# base64-encoded; set libvirt_vm_public_key_b64: false if it ever holds plain text.
+libvirt_vm_public_key_b64: true
+libvirt_vm_admin_user: john
+libvirt_vm_admin_groups:
+  - wheel
+libvirt_vm_admin_sudo: "ALL=(ALL) NOPASSWD:ALL"
+
 # Each entry: name (required), ssh_authorized_keys (required, list),
 #             groups (list, optional), sudo (string, optional), shell (optional)
-libvirt_vm_users: []
+libvirt_vm_users:
+  - name: "{{ libvirt_vm_admin_user }}"
+    groups: "{{ libvirt_vm_admin_groups }}"
+    sudo: "{{ libvirt_vm_admin_sudo }}"
+    ssh_authorized_keys: >-
+      {{ (((public_key | default('') | regex_replace('\\s', '') | b64decode)
+          if (libvirt_vm_public_key_b64 | bool)
+          else (public_key | default('')))
+         | trim).splitlines() | map('trim') | select | list }}
 
 # Ascender surveys can't send lists of dicts; a textarea with YAML text works.
-# If non-empty, it replaces libvirt_vm_users.
+# If non-empty, it replaces libvirt_vm_users entirely (public_key is then not used).
 libvirt_vm_users_yaml: ""
 
 # Extra packages installed by cloud-init on first boot

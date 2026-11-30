@@ -3,6 +3,26 @@
 # Input handling and validation
 # ---------------------------------------------------------------------------
 
+- name: Require public_key from the job template credential
+  when:
+    - libvirt_vm_state == 'present'
+    - libvirt_vm_users_yaml | default('') | trim | length == 0
+  ansible.builtin.assert:
+    that:
+      - public_key is defined
+      - public_key is string
+      - public_key | trim | length > 0
+      - >-
+        not (libvirt_vm_public_key_b64 | bool) or
+        ((public_key | regex_replace('\\s', '')) is match('^[A-Za-z0-9+/]+={0,2}$')
+         and (public_key | regex_replace('\\s', '') | length) % 4 == 0)
+    fail_msg: >-
+      public_key is missing or not valid base64. Attach the "SSH Public Key" credential to
+      this job template (it injects the public_key extra var), check that the stored value is
+      base64-encoded (or set libvirt_vm_public_key_b64: false for plain text), or supply
+      libvirt_vm_users_yaml instead.
+    quiet: true
+
 # Internal var: set_fact can't override extra vars (how Ascender passes survey answers)
 - name: Resolve user list (survey YAML takes precedence)
   ansible.builtin.set_fact:
@@ -77,6 +97,7 @@
       - item.ssh_authorized_keys is not string
       - item.ssh_authorized_keys | length > 0
       - item.ssh_authorized_keys | select('match', _libvirt_vm_key_regex) | list | length == item.ssh_authorized_keys | length
+      - item.ssh_authorized_keys | select('search', '[\\r\\n]') | list | length == 0
       - item.groups is not defined or (item.groups is sequence and item.groups is not string)
     fail_msg: >-
       User entry invalid: {{ item.name | default('<missing name>') }}. Each user needs a
