@@ -12,7 +12,7 @@ libvirt_vm_vcpus: 2
 libvirt_vm_disk_gb: 30                   # overlay size; must be >= template's 20G
 
 # --- Template / storage ------------------------------------------------------
-libvirt_vm_pool_dir: /var/lib/libvirt/images
+libvirt_vm_pool_dir: /vmstore/vms
 libvirt_vm_template: "{{ libvirt_vm_pool_dir }}/rocky10-template-10.3-20261112.0.qcow2"
 libvirt_vm_disk_path: "{{ libvirt_vm_pool_dir }}/{{ libvirt_vm_name }}.qcow2"
 

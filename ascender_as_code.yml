@@ -57,40 +57,40 @@
             - question_name: "VM State"
               question_description: "Create or Destroy"
               variable: "libvirt_vm_state"
-              type: "multiselect"
+              type: "multiplechoice"
               choices:
                 - "present"
                 - "absent"
               required: true
               default: "present"
-            - question_name: "Domain name"
-              question_description: "Enter domain name"
-              variable: "libvirt_vm_domain"
-              type: "text"
-              required: true
-              default: "jebucha.com"
             - question_name: "VM Memory"
-              question_description: "Ram allocation in GB"
+              question_description: "RAM allocation in MiB (2048 = 2 GB)"
               variable: "libvirt_vm_memory_mb"
               type: "integer"
+              min: 1024
+              max: 65536
               required: true
-              default: 2
+              default: 2048
             - question_name: "Vcpu Count"
               question_description: "How many CPUs"
               variable: "libvirt_vm_vcpus"
               type: "integer"
+              min: 1
+              max: 16
               required: true
               default: 2
             - question_name: "Disk Size"
-              question_description: "Disk Size in GB"
+              question_description: "Disk size in GB (template is 20)"
               variable: "libvirt_vm_disk_gb"
               type: "integer"
+              min: 20
+              max: 500
               required: true
               default: 30
             - question_name: "VM Bridge"
-              question_description: "Bridge0 or Bridge1"
+              question_description: "Host bridge to attach the VM to"
               variable: "libvirt_vm_bridge"
-              type: "multiselect"
+              type: "multiplechoice"
               choices:
                 - "bridge0"
                 - "bridge1"
