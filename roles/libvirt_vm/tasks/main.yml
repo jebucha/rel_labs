@@ -226,8 +226,8 @@
       until: >-
         _libvirt_vm_ifaddr.rc == 0 and
         (_libvirt_vm_ifaddr.stdout
-         | regex_findall('ipv4\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)')
-         | reject('match', '^127\\.') | list | length > 0)
+         | regex_findall('ipv4 +([0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3})')
+         | reject('match', '^127[.]')
       retries: "{{ libvirt_vm_ip_retries | int }}"
       delay: "{{ libvirt_vm_ip_delay | int }}"
 
