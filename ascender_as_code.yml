@@ -8,6 +8,9 @@
     - name: Include inventory task
       ansible.builtin.include_tasks: build_inventory.yml
 
+    - name: Include credentials task
+      ansible.builtin.include_tasks: custom_credentials.yml
+
     - name: Deploy Prometheus Job Template
       ctrliq.ascender.job_template:
         name: deploy_prometheus_server
