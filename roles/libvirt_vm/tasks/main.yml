@@ -207,7 +207,7 @@
         name: "{{ libvirt_vm_name }}"
         state: present
         graphics:
-          - vnc
+          type: vnc
         uri: "{{ libvirt_vm_uri }}"
         import: true
         memory: "{{ libvirt_vm_memory_mb | int }}"
