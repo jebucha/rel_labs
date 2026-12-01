@@ -22,7 +22,7 @@ libvirt_vm_cpu_model: host-passthrough   # Rocky 10 requires x86-64-v3
 libvirt_vm_osinfo:
   detect: true
   require: false
-libvirt_vm_autostart: false
+libvirt_vm_autostart: true
 
 # --- Networking --------------------------------------------------------------
 # bridge  -> <interface type='bridge'><source bridge='{{ libvirt_vm_bridge }}'/>
