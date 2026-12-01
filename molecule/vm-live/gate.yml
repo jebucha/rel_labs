@@ -97,3 +97,22 @@
         ansible_host: "{{ lab_hosts[vm_live_host].ansible_host }}"
         ansible_user: "{{ vm_live_user }}"
         ansible_become: true
+
+# The key staging lives in the gate, not prepare, so it runs at the start
+# of every action: when a run fails before cleanup's state reset, Molecule
+# skips prepare on the next run ("instances already prepared") and verify
+# would lose the key. Re-staging is idempotent; cleanup still removes it.
+# If the gate asserts above failed, vm_live_hosts matches nothing and this
+# play is a no-op, like the other host plays after a gate failure.
+- name: Gate — stage the private key for the guest SSH checks
+  hosts: vm_live_hosts
+  gather_facts: false
+  tasks:
+    # src, not content: the file lookup strips trailing newlines, and
+    # OpenSSH's key parser rejects a private key with no newline after the
+    # END marker ("Load key: invalid format"). copy src is byte-exact.
+    - name: Stage the private key on the host for the guest SSH checks
+      ansible.builtin.copy:
+        src: "{{ lookup('ansible.builtin.env', 'VM_LIVE_SSH_KEY') }}"
+        dest: /tmp/vm-live-ssh-key
+        mode: "0600"

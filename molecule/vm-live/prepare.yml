@@ -1,12 +1,13 @@
 ---
-# Prepare — assert the lab preconditions and stage the private key
-# (design D4). The gate play (imported first) fails early with a named
-# reason when the VM_LIVE_* environment is missing or not allowlisted, so
-# the host tasks below — the key copy being the only change prepare makes
-# — run only against an allowlisted lab host.
+# Prepare — assert the lab preconditions (design D4). The gate play
+# (imported first) fails early with a named reason when the VM_LIVE_*
+# environment is missing or not allowlisted, so the host tasks below run
+# only against an allowlisted lab host. Prepare makes no changes: the
+# private key staging lives in the shared gate, so it still happens when
+# Molecule skips prepare on a re-run after a failed one.
 - import_playbook: gate.yml
 
-- name: Prepare — assert the lab preconditions and stage the private key
+- name: Prepare — assert the lab preconditions
   hosts: vm_live_hosts
   gather_facts: false
   vars:
@@ -45,10 +46,3 @@
           existing domains: {{ prep_domains.stdout | default('') | trim }}
         quiet: true
 
-    # The guest SSH checks in verify run from this host, so the private
-    # half of the injected key pair is staged here (removed in cleanup).
-    - name: Stage the private key on the host for the guest SSH checks
-      ansible.builtin.copy:
-        content: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'VM_LIVE_SSH_KEY')) }}"
-        dest: /tmp/vm-live-ssh-key
-        mode: "0600"

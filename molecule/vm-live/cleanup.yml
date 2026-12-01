@@ -85,11 +85,12 @@
         path: "{{ vm_live_pool_dir }}/vm-live-orphan.qcow2"
         state: absent
 
+    # rm -rf, not the file module: the module rejects `recurse` with
+    # `state: absent` (a no-op when converge left no captures behind).
     - name: Remove the capture directory
-      ansible.builtin.file:
-        path: /tmp/vm-live-captures
-        state: absent
-        recurse: true
+      ansible.builtin.command:
+        argv: [rm, -rf, /tmp/vm-live-captures]
+      changed_when: false
 
     - name: List all defined domains at the end
       ansible.builtin.command:

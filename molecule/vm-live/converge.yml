@@ -33,11 +33,12 @@
     # injects it.
     pubkey_b64: "{{ lookup('ansible.builtin.file', pubkey_file) | b64encode }}"
   tasks:
+    # The file module rejects `recurse` with `state: absent`, so the recursive
+    # delete goes through rm -rf (a no-op when a previous run left nothing).
     - name: Remove the capture directory from a previous run
-      ansible.builtin.file:
-        path: "{{ vm_live_capture_dir }}"
-        state: absent
-        recurse: true
+      ansible.builtin.command:
+        argv: [rm, -rf, "{{ vm_live_capture_dir }}"]
+      changed_when: false
 
     - name: Create the capture directory
       ansible.builtin.file:

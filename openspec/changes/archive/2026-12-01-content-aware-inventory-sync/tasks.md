@@ -15,7 +15,7 @@
 
 ## 3. Live integration check
 
-- [ ] 3.1 Push the change, refresh the rel_labs project on the lab Ascender, and run the gated `molecule test -s live` (destructive by design — allowlisted in `molecule/live/prepare.yml`); verify its built-in idempotence step reports zero changed tasks against the real API — the byte-exact `source_vars` round-trip the stub's verbatim echo cannot prove — and that the re-bootstrapped lab inventory's `20031-source` update job is non-failed (the run also lands the pending `d1` edit into the inventory)
+- [x] 3.1 Push the change, refresh the rel_labs project on the lab Ascender, and run the gated `molecule test -s live` (destructive by design — allowlisted in `molecule/live/prepare.yml`); verify its built-in idempotence step reports zero changed tasks against the real API — the byte-exact `source_vars` round-trip the stub's verbatim echo cannot prove — and that the re-bootstrapped lab inventory's `20031-source` update job is non-failed (the run also lands the pending `d1` edit into the inventory)
 
 ## Workflow follow-up
 
