@@ -1,0 +1,54 @@
+---
+# Prepare — assert the lab preconditions and stage the private key
+# (design D4). The gate play (imported first) fails early with a named
+# reason when the VM_LIVE_* environment is missing or not allowlisted, so
+# the host tasks below — the key copy being the only change prepare makes
+# — run only against an allowlisted lab host.
+- import_playbook: gate.yml
+
+- name: Prepare — assert the lab preconditions and stage the private key
+  hosts: vm_live_hosts
+  gather_facts: false
+  vars:
+    # The role defaults (roles/libvirt_vm/defaults/main.yml).
+    vm_live_template: /vmstore/vms/rocky10-template-10.3-20261112.0.qcow2
+    vm_live_bridge: bridge0
+  tasks:
+    - name: Check the template image
+      ansible.builtin.stat:
+        path: "{{ vm_live_template }}"
+      register: prep_template
+
+    - name: Check the host bridge
+      ansible.builtin.stat:
+        path: "/sys/class/net/{{ vm_live_bridge }}/bridge"
+      register: prep_bridge
+
+    - name: List all defined domains
+      ansible.builtin.command:
+        argv: [virsh, -c, qemu:///system, list, --all, --name]
+      register: prep_domains
+      changed_when: false
+
+    - name: Fail early unless the preconditions hold
+      ansible.builtin.assert:
+        that:
+          - prep_template.stat.exists
+          - prep_bridge.stat.exists
+          - '"vm-live-a" not in (prep_domains.stdout_lines | default([]))'
+          - '"vm-live-b" not in (prep_domains.stdout_lines | default([]))'
+          - '"vm-live-orphan" not in (prep_domains.stdout_lines | default([]))'
+        fail_msg: >-
+          vm-live preconditions unmet on {{ inventory_hostname }}:
+          template {{ vm_live_template }} exists={{ prep_template.stat.exists | default(false) }};
+          {{ vm_live_bridge }} bridge present={{ prep_bridge.stat.exists | default(false) }};
+          existing domains: {{ prep_domains.stdout | default('') | trim }}
+        quiet: true
+
+    # The guest SSH checks in verify run from this host, so the private
+    # half of the injected key pair is staged here (removed in cleanup).
+    - name: Stage the private key on the host for the guest SSH checks
+      ansible.builtin.copy:
+        content: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'VM_LIVE_SSH_KEY')) }}"
+        dest: /tmp/vm-live-ssh-key
+        mode: "0600"

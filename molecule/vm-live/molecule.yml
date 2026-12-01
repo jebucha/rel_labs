@@ -1,0 +1,42 @@
+---
+# vm-live scenario (design D4): the libvirt_vm role's create / IP /
+# autostart / destroy contracts against a real libvirt lab host.
+#
+# LAB-TOUCHING BY DESIGN: converge creates vm-live-a and vm-live-b (plus a
+# transient vm-live-orphan overlay file); cleanup destroys both and asserts
+# the post-destroy contract. Run only when intentionally testing against
+# the lab — the same care as `molecule test -s live`.
+#
+# GATED: the shared gate play (gate.yml) fails immediately unless
+# VM_LIVE_HOST is allowlisted and VM_LIVE_PUBKEY_FILE plus VM_LIVE_SSH_KEY
+# both exist (the private key outside the working tree — see README).
+driver:
+  name: default
+  options:
+    managed: false
+    ansible_connection_options:
+      ansible_connection: local
+ansible:
+  cfg:
+    defaults:
+      # Molecule writes this cfg into the scenario's ephemeral directory
+      # and sets ANSIBLE_CONFIG to it, so relative paths resolve against
+      # that temp directory, not the repo. What actually resolves the
+      # repo's vendored collection and role tree is the playbook-adjacent
+      # lookup through this scenario directory's collections/ and roles/
+      # symlinks (the same inert-cfg / live-symlink split documented in
+      # molecule/vm-contract/molecule.yml).
+      collections_path: ../../collections
+      roles_path: ../../roles
+verifier:
+  name: ansible
+scenario:
+  # No create/destroy (the default driver manages nothing) and no
+  # idempotence step — the captured already-exists re-run owns the
+  # second-run contract (T-LIBVIRT-VM-MANAGEMENT-009).
+  test_sequence:
+    - syntax
+    - prepare
+    - converge
+    - verify
+    - cleanup

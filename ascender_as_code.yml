@@ -18,10 +18,9 @@
         organization: "20031"
         project: "rel_labs"
         inventory: "20031 Inventory"
-        # Placeholder: the only playbook the lab project's (incomplete)
-        # list view currently accepts. The template's real target is
-        # deploy_prometheus.yml — to be finalized in the follow-up change
-        # that specs this task's contract.
+        # The template's target: the Prometheus deployment playbook.
+        # Final value — pinned by T-ASCENDER-CONTROL-PLANE-OBJECTS-003
+        # (asserted in molecule/default/verify.yml).
         playbook: "deploy_prometheus.yml"
         credentials:
           - ascender_machine_key

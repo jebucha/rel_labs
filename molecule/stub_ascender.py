@@ -23,6 +23,10 @@ molecule.yml files set them per scenario):
       Pre-populate the inventory and a "20031-source" whose source_path
       differs from the playbook's, so the run patches it and re-triggers
       the update.
+  MOLECULE_STUB_SEED=stale-hash
+      Pre-populate the inventory and a "20031-source" whose source_vars
+      carry a hosts_hash that differs from the current inventory/hosts.yml,
+      so the run patches the hash and re-triggers the update.
   MOLECULE_STUB_SOURCE_NEVER_VISIBLE=1
       Created inventory sources are never added to the list view, so the
       source visibility wait exhausts its retry budget (the exhaust
@@ -50,6 +54,18 @@ ORG = {"id": 1, "name": "20031", "type": "organization", "url": "/api/v2/organiz
 # source_project with a name + organization query), so the record carries it.
 PROJECT = {"id": 3, "name": "rel_labs", "organization": 1, "type": "project", "url": "/api/v2/projects/3/"}
 TOKEN = {"id": 1, "token": "stub-token", "scope": "write"}
+# The credentials the job templates reference by name. The modules only
+# name-resolve against this list view (resolve_name_to_id) and never create
+# here, so a static view suffices; the fixed ids stay clear of the
+# collections' next_id sequences.
+CREDENTIALS = [
+    {"id": 20, "name": "ascender_machine_key", "type": "credential",
+     "url": "/api/v2/credentials/20/"},
+    {"id": 21, "name": "ascender_api", "type": "credential",
+     "url": "/api/v2/credentials/21/"},
+    {"id": 22, "name": "ascender_2026_keypair", "type": "credential",
+     "url": "/api/v2/credentials/22/"},
+]
 
 # Collections the playbooks create objects in, with the object type label the
 # API reports on every record. The module update path reads
@@ -60,16 +76,20 @@ TYPES = {
     "inventory_sources": "inventory_source",
     "job_templates": "job_template",
     "jobs": "job",
+    "credential_types": "credential_type",
 }
 
 # Fields the real API returns even when the create body omits them. The
 # inventory module reads existing_item['kind'] on every run, so an inventory
-# record must always carry it.
+# record must always carry it. The job template's credentials association
+# list lives on the record: the module reads and writes it through the
+# record's <url>credentials/ endpoints, never through the create body.
 DEFAULT_FIELDS = {
     "inventories": {"kind": ""},
     "inventory_sources": {},
-    "job_templates": {},
+    "job_templates": {"credentials": []},
     "jobs": {},
+    "credential_types": {},
 }
 
 # List-view params that are not record fields and must not be matched against.
@@ -163,6 +183,14 @@ class Handler(BaseHTTPRequestHandler):
         if collection == "inventory_sources":
             # The update module posts to the source's related update URL.
             record["related"] = {"update": self._url(collection, next_id) + "update/"}
+        elif collection == "job_templates":
+            # The survey spec is stored on the related endpoint, not the
+            # create body: the module GETs it back on every run and POSTs
+            # it there when it differs, so the record must advertise the
+            # URL (the create response hands it to the on_create callback).
+            record["related"] = {
+                "survey_spec": self._url(collection, next_id) + "survey_spec/"
+            }
         self.server.collections[collection].append(record)
         if collection == "inventories" and self.server.inventory_delay:
             self.server.hidden_until[(collection, record["id"])] = (
@@ -183,9 +211,42 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v2/tokens/":
             return self._send(201, TOKEN)
 
-        if path in ("/api/v2/inventories/", "/api/v2/inventory_sources/", "/api/v2/job_templates/"):
+        if path in ("/api/v2/inventories/", "/api/v2/inventory_sources/",
+                    "/api/v2/job_templates/", "/api/v2/credential_types/"):
             collection = path.strip("/").split("/")[2]
             return self._send(201, self._record(collection))
+
+        match = re.match(r"^/api/v2/job_templates/(\d+)/survey_spec/$", path)
+        if match:
+            record = self._find("job_templates", int(match.group(1)))
+            if record is None:
+                return self._send(404, {"detail": "Not found."})
+            # Store the body verbatim and answer 200: the module's
+            # update_survey_spec rejects any other status, and its re-run
+            # comparison GETs this endpoint back and dict-compares the
+            # stored spec against the one it sent.
+            record["survey_spec"] = self._body()
+            return self._send(200, record["survey_spec"])
+
+        match = re.match(r"^/api/v2/job_templates/(\d+)/credentials/$", path)
+        if match:
+            record = self._find("job_templates", int(match.group(1)))
+            if record is None:
+                return self._send(404, {"detail": "Not found."})
+            # The module's modify_associations POSTs {'id': N} to associate
+            # and {'id': N, 'disassociate': true} to disassociate, and
+            # expects a 204 for both.
+            body = self._body()
+            if body.get("disassociate"):
+                record["credentials"] = [
+                    item_id for item_id in record.get("credentials", [])
+                    if item_id != body.get("id")
+                ]
+            else:
+                record.setdefault("credentials", [])
+                if body.get("id") not in record["credentials"]:
+                    record["credentials"].append(body.get("id"))
+            return self._send(204)
 
         match = re.match(r"^/api/v2/inventory_sources/(\d+)/update/$", path)
         if match:
@@ -219,19 +280,44 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self._list(self._filtered_static([ORG], query)))
         if path == "/api/v2/projects/":
             return self._send(200, self._list(self._filtered_static([PROJECT], query)))
+        if path == "/api/v2/credentials/":
+            # Static like organizations/projects: the job_template module
+            # only name-resolves credentials against this view.
+            return self._send(200, self._list(self._filtered_static(CREDENTIALS, query)))
 
         if path in ("/api/v2/inventories/", "/api/v2/inventory_sources/",
-                    "/api/v2/job_templates/", "/api/v2/jobs/"):
+                    "/api/v2/job_templates/", "/api/v2/jobs/",
+                    "/api/v2/credential_types/"):
             collection = path.strip("/").split("/")[2]
             return self._send(200, self._list(self._filtered(collection, query)))
 
-        match = re.match(r"^/api/v2/(inventories|inventory_sources|job_templates|jobs)/(\d+)/$", path)
+        match = re.match(r"^/api/v2/(inventories|inventory_sources|job_templates|jobs|credential_types)/(\d+)/$", path)
         if match:
             record = self._find(match.group(1), int(match.group(2)))
             if record is None or not self._visible(match.group(1), record):
                 # Not yet queryable: model the real API's not-found.
                 return self._send(404, {"detail": "Not found."})
             return self._send(200, record)
+
+        match = re.match(r"^/api/v2/job_templates/(\d+)/survey_spec/$", path)
+        if match:
+            record = self._find("job_templates", int(match.group(1)))
+            if record is None or "survey_spec" not in record:
+                # Never POSTed: model the real API's not-found.
+                return self._send(404, {"detail": "Not found."})
+            return self._send(200, record["survey_spec"])
+
+        match = re.match(r"^/api/v2/job_templates/(\d+)/credentials/$", path)
+        if match:
+            record = self._find("job_templates", int(match.group(1)))
+            if record is None:
+                return self._send(404, {"detail": "Not found."})
+            # The module's modify_associations reads each result's 'id'.
+            associated = [
+                credential for credential in CREDENTIALS
+                if credential["id"] in record.get("credentials", [])
+            ]
+            return self._send(200, self._list(associated))
 
         return self._send(404, {"detail": "Not found."})
 
@@ -257,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
         return matched
 
     def do_PATCH(self):
-        match = re.match(r"^/api/v2/(inventories|inventory_sources|job_templates)/(\d+)/$",
+        match = re.match(r"^/api/v2/(inventories|inventory_sources|job_templates|credential_types)/(\d+)/$",
                          self.path.split("?")[0])
         if not match:
             return self._send(404, {"detail": "Not found."})
@@ -285,12 +371,14 @@ class Server(ThreadingHTTPServer):
             "inventory_sources": [],
             "job_templates": [],
             "jobs": [],
+            "credential_types": [],
         }
         self.next_id = {
             "inventories": 2,  # 1 stays the organization id
             "inventory_sources": 4,  # 2/3 stay the inventory/project ids
             "job_templates": 5,
             "jobs": 10,
+            "credential_types": 7,  # 6 stays clear of the job template ids
         }
         # State knobs (see the module docstring); parsed once at startup.
         self.inventory_delay = self._env_float("MOLECULE_STUB_INVENTORY_DELAY_SECONDS")
@@ -317,8 +405,17 @@ class Server(ThreadingHTTPServer):
             self._seed_inventory()
         elif seed == "stale-source":
             self._seed_source(self._seed_inventory(), "inventory/stale.yml")
+        elif seed == "stale-hash":
+            # Every field the playbook sets matches except source_vars, which
+            # carries a hosts_hash that no current file produces: the run must
+            # patch the hash and re-trigger the update.
+            self._seed_source(
+                self._seed_inventory(),
+                "inventory/hosts.yml",
+                source_vars='{"hosts_hash": "%s"}' % ("0" * 64),
+            )
         elif seed:
-            raise SystemExit("stub: unknown MOLECULE_STUB_SEED %r (want inventory|stale-source)" % seed)
+            raise SystemExit("stub: unknown MOLECULE_STUB_SEED %r (want inventory|stale-source|stale-hash)" % seed)
 
     def _seed_inventory(self):
         inventory_id = self.next_id["inventories"]
@@ -335,7 +432,7 @@ class Server(ThreadingHTTPServer):
         self.collections["inventories"].append(record)
         return inventory_id
 
-    def _seed_source(self, inventory_id, source_path):
+    def _seed_source(self, inventory_id, source_path, source_vars=None):
         source_id = self.next_id["inventory_sources"]
         record = {
             "name": "20031-source",
@@ -351,6 +448,10 @@ class Server(ThreadingHTTPServer):
             "url": "/api/v2/inventory_sources/%d/" % source_id,
             "related": {"update": "/api/v2/inventory_sources/%d/update/" % source_id},
         }
+        if source_vars is not None:
+            # Added only when given: the inventory and stale-source seeds must
+            # keep their exact field sets (no source_vars key).
+            record["source_vars"] = source_vars
         self.next_id["inventory_sources"] += 1
         self.collections["inventory_sources"].append(record)
 

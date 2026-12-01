@@ -1,0 +1,183 @@
+---
+# Verify — assert the vm-live live contracts (spec
+# T-LIBVIRT-VM-MANAGEMENT-007, -008, -009, -010, -011, -012, -015, -016).
+# The gate play (imported first) makes this reachable only against an
+# allowlisted lab host. -007's normalized-state creation rides this run:
+# converge created vm-live-a from the capitalized "Present" state, so a
+# run that failed state validation would have failed converge, not verify.
+- import_playbook: gate.yml
+
+- name: Verify — the vm-live live contracts
+  hosts: vm_live_hosts
+  gather_facts: false
+  vars:
+    vm_live_capture_dir: /tmp/vm-live-captures
+    vm_live_pool_dir: /vmstore/vms
+    vm_live_guest_user: john
+    key_on_host: /tmp/vm-live-ssh-key
+    # The plain-text public key exactly as the role's user-data will carry
+    # it into the guest's authorized_keys.
+    pubkey_expected: >-
+      {{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'VM_LIVE_PUBKEY_FILE')) | trim }}
+  tasks:
+    - name: Slurp the captures from converge
+      ansible.builtin.slurp:
+        src: "{{ vm_live_capture_dir }}/{{ item }}"
+      loop:
+        - vm-live-a.yml
+        - fail-ip-budget.yml
+        - fail-already-exists.yml
+        - fail-orphan.yml
+      register: vm_live_captures_raw
+
+    - name: Parse each capture into a fact
+      ansible.builtin.set_fact:
+        "capture_{{ item.item | regex_replace('\\.yml$', '') | regex_replace('-', '_') }}": "{{ (item.content | b64decode) | from_yaml }}"
+      loop: "{{ vm_live_captures_raw.results }}"
+
+    - name: List all defined domains
+      ansible.builtin.command:
+        argv: [virsh, -c, qemu:///system, list, --all, --name]
+      register: vm_live_domains
+      changed_when: false
+
+    - name: Check vm-live-a's power state
+      ansible.builtin.command:
+        argv: [virsh, -c, qemu:///system, domstate, vm-live-a]
+      register: vm_live_a_state
+      changed_when: false
+
+    - name: Stat vm-live-a's overlay disk
+      ansible.builtin.stat:
+        path: "{{ vm_live_pool_dir }}/vm-live-a.qcow2"
+      register: vm_live_a_disk
+
+    # libvirt marks a domain autostart-enabled by leaving a symlink at
+    # /etc/libvirt/qemu/<name>.xml; its absence means autostart off.
+    - name: Stat the autostart symlinks
+      ansible.builtin.stat:
+        path: "/etc/libvirt/qemu/{{ item }}.xml"
+      loop:
+        - vm-live-a
+        - vm-live-b
+      register: vm_live_autostart
+
+    # The guest checks run from this host over SSH with the injected key
+    # pair (the private half was staged by prepare); each successful task
+    # below is itself proof the login works (T-LIBVIRT-VM-MANAGEMENT-008).
+    - name: Identify the guest user over SSH
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -i "{{ key_on_host }}"
+          - -o BatchMode=yes
+          - -o StrictHostKeyChecking=no
+          - -o ConnectTimeout=15
+          - "{{ vm_live_guest_user }}@{{ capture_vm_live_a.reported_ip }}"
+          - id
+      register: vm_live_guest_id
+      changed_when: false
+
+    - name: Read the guest's authorized keys over SSH
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -i "{{ key_on_host }}"
+          - -o BatchMode=yes
+          - -o StrictHostKeyChecking=no
+          - -o ConnectTimeout=15
+          - "{{ vm_live_guest_user }}@{{ capture_vm_live_a.reported_ip }}"
+          - "cat ~/.ssh/authorized_keys"
+      register: vm_live_guest_keys
+      changed_when: false
+
+    - name: Read the guest's applied cloud-init user-data over SSH
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -i "{{ key_on_host }}"
+          - -o BatchMode=yes
+          - -o StrictHostKeyChecking=no
+          - -o ConnectTimeout=15
+          - "{{ vm_live_guest_user }}@{{ capture_vm_live_a.reported_ip }}"
+          - "cat /var/lib/cloud/instance/user-data.txt"
+      register: vm_live_guest_userdata
+      changed_when: false
+
+    - name: Read the guest's effective sshd settings over SSH
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -i "{{ key_on_host }}"
+          - -o BatchMode=yes
+          - -o StrictHostKeyChecking=no
+          - -o ConnectTimeout=15
+          - "{{ vm_live_guest_user }}@{{ capture_vm_live_a.reported_ip }}"
+          - "sudo -n /usr/sbin/sshd -T | grep -E '^(passwordauthentication|permitrootlogin) '"
+      register: vm_live_guest_sshd
+      changed_when: false
+
+    # T-LIBVIRT-VM-MANAGEMENT-012: the role-reported address must be
+    # reachable on port 22 with an OpenSSH banner (run from this host,
+    # which is bridged to the guest).
+    - name: Wait for SSH on the role-reported IP
+      ansible.builtin.wait_for:
+        host: "{{ capture_vm_live_a.reported_ip }}"
+        port: 22
+        search_regex: OpenSSH
+        timeout: 30
+
+    - name: Assert the vm-live contracts
+      ansible.builtin.assert:
+        that:
+          # T-LIBVIRT-VM-MANAGEMENT-008: A exists and is running, the
+          # overlay disk exists, the user and its key are present, and the
+          # guest's sshd rejects password authentication and root login
+          # (ssh_pwauth: false / disable_root: true in the cloud-init
+          # config). The SSH tasks above are the successful login.
+          - '"vm-live-a" in (vm_live_domains.stdout_lines | default([]))'
+          - '"running" in vm_live_a_state.stdout'
+          - vm_live_a_disk.stat.exists
+          - '"wheel" in vm_live_guest_id.stdout'
+          - pubkey_expected in vm_live_guest_keys.stdout
+          - '"ssh_pwauth: false" in vm_live_guest_userdata.stdout'
+          - '"disable_root: true" in vm_live_guest_userdata.stdout'
+          - '"passwordauthentication no" in vm_live_guest_sshd.stdout'
+          # T-LIBVIRT-VM-MANAGEMENT-010: the default-created domain has
+          # autostart enabled.
+          - vm_live_autostart.results | selectattr('item', 'equalto', 'vm-live-a') | map(attribute='stat.exists') | first
+          # T-LIBVIRT-VM-MANAGEMENT-016: B's captured failure names the
+          # discovery source and the 1s budget; B exists with autostart
+          # disabled.
+          - capture_fail_ip_budget.failed_task == 'Fail if no IPv4 address was reported'
+          - "\"'agent'\" in capture_fail_ip_budget.msg"
+          - '"after 1s" in capture_fail_ip_budget.msg'
+          - '"vm-live-b" in (vm_live_domains.stdout_lines | default([]))'
+          - not (vm_live_autostart.results | selectattr('item', 'equalto', 'vm-live-b') | map(attribute='stat.exists') | first)
+          # T-LIBVIRT-VM-MANAGEMENT-011: B was created with autostart
+          # explicitly disabled (its absence from the autostart dir,
+          # asserted above).
+          # T-LIBVIRT-VM-MANAGEMENT-012: the reported IP is non-loopback;
+          # the wait_for task above is the reachability + banner assert.
+          - not (capture_vm_live_a.reported_ip is match('^127[.]'))
+          # T-LIBVIRT-VM-MANAGEMENT-009: the captured re-run failure names
+          # the VM — the second run failed, it did not re-create.
+          - capture_fail_already_exists.failed_task == 'Fail if VM already exists'
+          - '"vm-live-a" in capture_fail_already_exists.msg'
+          # T-LIBVIRT-VM-MANAGEMENT-015: the captured orphaned-overlay
+          # failure names the disk path and the VM, and no such domain is
+          # defined.
+          - capture_fail_orphan.failed_task == 'Fail if disk exists without a VM'
+          - '"{{ vm_live_pool_dir }}/vm-live-orphan.qcow2" in capture_fail_orphan.msg'
+          - '"vm-live-orphan" in capture_fail_orphan.msg'
+          - '"vm-live-orphan" not in (vm_live_domains.stdout_lines | default([]))'
+        fail_msg: >-
+          vm-live contracts unmet:
+          domains={{ vm_live_domains.stdout | default('') }}
+          a_state={{ vm_live_a_state.stdout | default('') }}
+          a_disk={{ vm_live_a_disk.stat.exists | default(false) }}
+          autostart={{ vm_live_autostart.results | map(attribute='stat.exists') | list | to_json }}
+          guest_id={{ vm_live_guest_id.stdout | default('') }}
+          guest_userdata={{ vm_live_guest_userdata.stdout | default('') }}
+          guest_sshd={{ vm_live_guest_sshd.stdout | default('') }}
+          captures={{ vm_live_captures_raw.results | map(attribute='content') | map('b64decode') | list | to_json }}

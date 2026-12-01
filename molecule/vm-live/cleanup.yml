@@ -1,0 +1,132 @@
+---
+# Cleanup — destroy the vm-live VMs and assert the post-destroy contract
+# (design D4; spec T-LIBVIRT-VM-MANAGEMENT-013 and -014). The gate play
+# (imported first) makes this reachable only against an allowlisted lab
+# host. On the passing path cleanup runs after verify, so the
+# destroy-scenario assertions live here; the destroys are idempotent, so a
+# re-run after a stranded failure (converge's rescue already destroyed
+# both VMs) still asserts the same contract.
+- import_playbook: gate.yml
+
+- name: Cleanup — destroy the vm-live VMs and assert the post-destroy contract
+  hosts: vm_live_hosts
+  gather_facts: false
+  vars:
+    # The role defaults (roles/libvirt_vm/defaults/main.yml).
+    vm_live_template: /vmstore/vms/rocky10-template-10.3-20261112.0.qcow2
+    vm_live_pool_dir: /vmstore/vms
+  tasks:
+    - name: Stat the template before any destruction (the size baseline)
+      ansible.builtin.stat:
+        path: "{{ vm_live_template }}"
+      register: tpl_before
+
+    - name: Remove the staged private key
+      ansible.builtin.file:
+        path: /tmp/vm-live-ssh-key
+        state: absent
+
+    - name: Destroy vm-live-a
+      ansible.builtin.include_role:
+        name: libvirt_vm
+        apply:
+          vars:
+            libvirt_vm_state: absent
+            libvirt_vm_name: vm-live-a
+
+    - name: List all defined domains after the destroy
+      ansible.builtin.command:
+        argv: [virsh, -c, qemu:///system, list, --all, --name]
+      register: post_domains
+      changed_when: false
+
+    - name: Stat the template and vm-live-a's overlay after the destroy
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ vm_live_template }}"
+        - "{{ vm_live_pool_dir }}/vm-live-a.qcow2"
+      register: post_stat
+
+    - name: Assert the post-destroy contract (T-LIBVIRT-VM-MANAGEMENT-013)
+      ansible.builtin.assert:
+        that:
+          # The domain is undefined, the overlay disk is removed, and the
+          # template image is untouched (still present, size unchanged).
+          - '"vm-live-a" not in (post_domains.stdout_lines | default([]))'
+          - post_stat.results[1].stat.exists == false
+          - post_stat.results[0].stat.exists
+          - post_stat.results[0].stat.size == tpl_before.stat.size
+        fail_msg: >-
+          Post-destroy contract broken: domains={{ post_domains.stdout | default('') }}
+          template_before={{ tpl_before.stat }} template_after={{ post_stat.results[0].stat }}
+          overlay_a_exists={{ post_stat.results[1].stat.exists }}
+
+    # T-LIBVIRT-VM-MANAGEMENT-014: destroying a name that does not exist
+    # succeeds as a no-op — if this task fails, the scenario fails.
+    - name: Destroy vm-live-a again (idempotent absence)
+      ansible.builtin.include_role:
+        name: libvirt_vm
+        apply:
+          vars:
+            libvirt_vm_state: absent
+            libvirt_vm_name: vm-live-a
+
+    - name: Destroy vm-live-b
+      ansible.builtin.include_role:
+        name: libvirt_vm
+        apply:
+          vars:
+            libvirt_vm_state: absent
+            libvirt_vm_name: vm-live-b
+
+    - name: Remove any orphan overlay file
+      ansible.builtin.file:
+        path: "{{ vm_live_pool_dir }}/vm-live-orphan.qcow2"
+        state: absent
+
+    - name: Remove the capture directory
+      ansible.builtin.file:
+        path: /tmp/vm-live-captures
+        state: absent
+        recurse: true
+
+    - name: List all defined domains at the end
+      ansible.builtin.command:
+        argv: [virsh, -c, qemu:///system, list, --all, --name]
+      register: final_domains
+      changed_when: false
+
+    - name: Stat all vm-live overlay paths at the end
+      ansible.builtin.stat:
+        path: "{{ vm_live_pool_dir }}/vm-live-{{ item }}.qcow2"
+      loop:
+        - a
+        - b
+        - orphan
+      register: final_overlays
+
+    - name: Assert no vm-live-* domain or overlay disk remains
+      ansible.builtin.assert:
+        that:
+          - final_domains.stdout_lines | default([]) | select('match', '^vm-live-') | list | length == 0
+          - final_overlays.results | selectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          vm-live residue on {{ inventory_hostname }}:
+          domains={{ final_domains.stdout | default('') }}
+          overlays={{ final_overlays.results | map(attribute='stat') | list | to_json }}
+      # The clean state asserted here is what prepare re-checks on every
+      # run, which keeps the scenario repeatable.
+
+- name: Cleanup — reset the Molecule scenario state
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    molecule_state_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_STATE_FILE') }}"
+  tasks:
+    - name: Reset the Molecule scenario state (force prepare on the next run)
+      ansible.builtin.file:
+        path: "{{ molecule_state_file }}"
+        state: absent
+      when: molecule_state_file | length > 0

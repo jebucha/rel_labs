@@ -2,17 +2,29 @@
 
 Guidance for AI coding agents working in this repository.
 
-## Test commands: control-plane playbooks (Molecule)
+## Test commands (Molecule)
 
-This section covers the root-level Ascender control-plane playbooks
-(`ascender_as_code.yml`, `build_inventory.yml`) only; the other sections
-in this file describe a different stack. The scenarios live under
-`molecule/`; the two stub-backed ones run entirely locally in ~1 minute:
+This section covers the Molecule scenarios under `molecule/`: the
+root-level Ascender control-plane playbooks (`ascender_as_code.yml`,
+`build_inventory.yml`) and the `libvirt_vm` role (the `create_rocky10_vm`
+job template's target). The other sections in this file describe a
+different stack.
+
+Three scenarios run entirely locally:
 
 ```sh
-molecule test            # default scenario — happy path + idempotence re-run
-molecule test -s exhaust # never-visible source — exact failure contract
+molecule test -s default      # stub-backed — bootstrap, idempotence re-run, control-plane contract (~1 min)
+molecule test -s exhaust      # stub-backed — never-visible source, exact failure contract (~2 min)
+molecule test -s vm-contract  # stub-less — the role's input-validation contracts, seconds
 ```
+
+(Plain `molecule test` runs only the `default` scenario — Molecule's
+`--scenario-name` default.) The stub-backed scenarios start and stop
+`molecule/stub_ascender.py` (a small fake Ascender API on port 18071)
+themselves; its `MOLECULE_STUB_*` environment variables drive the
+additional matrix variants. `vm-contract` runs the `libvirt_vm` role's
+validation failure contracts against `localhost` with no API and no
+libvirt (every validation precedes the role's first libvirt call).
 
 Molecule is pinned at 26.11.0 and installed with
 `uv tool install --python 3.13 "molecule==26.11.0" --with "ansible-core==2.19.11"`
@@ -20,12 +32,18 @@ Molecule is pinned at 26.11.0 and installed with
 in `README.md` → Development.
 
 `molecule test -s live` is **destructive**: it deletes and re-bootstraps
-the 20031 objects on the lab Ascender. Only run it when intentionally
-testing against the lab — its `prepare` fails early unless
-`CONTROLLER_HOST` is in the allowlist in `molecule/live/prepare.yml` and
-live credentials (`CONTROLLER_OAUTH_TOKEN` or
-`CONTROLLER_USERNAME`/`CONTROLLER_PASSWORD`) are exported. The untracked
-`.env` file holds those credentials — never commit it.
+the 20031 objects on the lab Ascender. `molecule test -s vm-live` is
+equally lab-touching: it creates and destroys the lab VMs `vm-live-a`
+and `vm-live-b` (plus a transient `vm-live-orphan` overlay file), roughly
+10–20 minutes. Only run either when intentionally testing against the
+lab — `live`'s `prepare` fails early unless `CONTROLLER_HOST` is in the
+allowlist in `molecule/live/prepare.yml` and live credentials
+(`CONTROLLER_OAUTH_TOKEN` or
+`CONTROLLER_USERNAME`/`CONTROLLER_PASSWORD`) are exported, and `vm-live`'s
+shared gate play (`molecule/vm-live/gate.yml`) fails early unless
+`VM_LIVE_HOST` is in its allowlist and `VM_LIVE_PUBKEY_FILE` plus
+`VM_LIVE_SSH_KEY` both exist (the private key outside the working tree).
+The untracked `.env` file holds the live credentials — never commit it.
 
 ## Python environment: always use uv
 

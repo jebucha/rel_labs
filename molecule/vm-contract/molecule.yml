@@ -1,0 +1,39 @@
+---
+# vm-contract scenario (spec T-LIBVIRT-VM-MANAGEMENT-001 through -006): the
+# libvirt_vm role's input-validation contracts, run against localhost with
+# deliberately invalid inputs. No stub (no API) and no libvirt (every
+# validation task fails before the role's first libvirt call), so the
+# scenario is fully local and fast.
+#
+# Each invalid input is captured by converge.yml's explicit block/rescue
+# pairs (the exhaust scenario's pattern) into a state file under the
+# repo-local .molecule/ state directory; verify.yml asserts the captured
+# failed task name and message fragments.
+driver:
+  name: default
+  options:
+    managed: false
+    ansible_connection_options:
+      ansible_connection: local
+ansible:
+  cfg:
+    defaults:
+      # Molecule writes this cfg into the scenario's ephemeral directory and
+      # sets ANSIBLE_CONFIG to it, so relative paths resolve against that
+      # temp directory, not the repo. What actually resolves the repo's
+      # vendored collection and role tree is the playbook-adjacent lookup
+      # through this scenario directory's collections/ and roles/ symlinks
+      # (verified: without the collections symlink the ctrliq.ascender
+      # module does not resolve). The cfg defaults are kept to mirror the
+      # sibling scenarios' molecule.yml files.
+      collections_path: ../../collections
+      roles_path: ../../roles
+verifier:
+  name: ansible
+scenario:
+  # No prepare/cleanup: nothing is created, so there is nothing to arrange
+  # or tear down. No create/destroy: the default driver manages nothing.
+  test_sequence:
+    - syntax
+    - converge
+    - verify

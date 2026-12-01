@@ -1,0 +1,82 @@
+---
+# Verifies the six validation captures converge.yml recorded (spec
+# T-LIBVIRT-VM-MANAGEMENT-001 through -006). Each capture names the role
+# task that failed plus the failure result; every one of those tasks
+# precedes the role's first libvirt task (List existing libvirt domains),
+# so pinning the exact failed task is also what proves "no libvirt command
+# was issued" — the validation contract the spec's requirement states.
+- name: Verify the six validation captures
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    vm_contract_state_dir: >-
+      {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
+    # Same literal converge.yml used for the disk-path-equals-template case.
+    expected_template_path: /vmstore/vms/rocky10-template-10.3-20261112.0.qcow2
+    # The credential name as the role's failure message quotes it. Held in
+    # a var because a single-quoted Jinja string that contains double
+    # quotes does not parse in this Ansible build (syntax error at the
+    # string's second quote).
+    expected_credential_ref: "\"SSH Public Key\""
+  tasks:
+    - name: Slurp the six captures
+      ansible.builtin.slurp:
+        src: "{{ vm_contract_state_dir }}/fail-{{ item }}.yml"
+      loop:
+        - invalid-state
+        - invalid-name
+        - non-openssh-key
+        - disallowed-bridge
+        - disk-is-template
+        - missing-public-key
+      register: raw_captures
+
+    - name: Parse each capture into a fact
+      ansible.builtin.set_fact:
+        "capture_{{ item.item | replace('-', '_') }}": "{{ (item.content | b64decode) | from_yaml }}"
+      loop: "{{ raw_captures.results }}"
+
+    - name: Assert the six validation failures
+      ansible.builtin.assert:
+        that:
+          # T-LIBVIRT-VM-MANAGEMENT-001 — invalid state: names the allowed
+          # values and the received value, before any libvirt command.
+          - capture_invalid_state.failed_task == 'Validate libvirt_vm_state'
+          - "\"'present' or 'absent'\" in capture_invalid_state.msg"
+          - "\"'bogus'\" in capture_invalid_state.msg"
+          # T-LIBVIRT-VM-MANAGEMENT-002 — invalid name: names the pattern and
+          # the received value.
+          - capture_invalid_name.failed_task == 'Validate libvirt_vm_name'
+          - "'^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' in capture_invalid_name.msg"
+          - "\"'bad name!'\" in capture_invalid_name.msg"
+          # T-LIBVIRT-VM-MANAGEMENT-003 — non-OpenSSH user key: names the user
+          # and the OpenSSH public key requirement (per-item message, so the
+          # full result_json is searched, not the top-level msg).
+          - capture_non_openssh_key.failed_task == 'Validate each user'
+          - "'baduser' in capture_non_openssh_key.result_json"
+          - "'OpenSSH public keys' in capture_non_openssh_key.result_json"
+          # T-LIBVIRT-VM-MANAGEMENT-004 — disallowed bridge: names the allowed
+          # bridges and the received value.
+          - capture_disallowed_bridge.failed_task == 'Validate network inputs'
+          - "\"['bridge0', 'bridge1']\" in capture_disallowed_bridge.msg"
+          - "\"'bridge99'\" in capture_disallowed_bridge.msg"
+          # T-LIBVIRT-VM-MANAGEMENT-005 — disk path equal to the template:
+          # protects the template image by naming the disk path and the
+          # template.
+          - capture_disk_is_template.failed_task == 'Validate disk path is not the template'
+          - expected_template_path in capture_disk_is_template.msg
+          - "'template image' in capture_disk_is_template.msg"
+          # T-LIBVIRT-VM-MANAGEMENT-006 — missing public key: points at the
+          # SSH key credential that injects public_key.
+          - capture_missing_public_key.failed_task == 'Require public_key from the job template credential'
+          - "'public_key' in capture_missing_public_key.msg"
+          - expected_credential_ref in capture_missing_public_key.msg
+        fail_msg: >-
+          Validation captures wrong:
+          invalid_state={{ capture_invalid_state | default('missing') }}
+          invalid_name={{ capture_invalid_name | default('missing') }}
+          non_openssh_key={{ capture_non_openssh_key | default('missing') }}
+          disallowed_bridge={{ capture_disallowed_bridge | default('missing') }}
+          disk_is_template={{ capture_disk_is_template | default('missing') }}
+          missing_public_key={{ capture_missing_public_key | default('missing') }}

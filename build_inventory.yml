@@ -51,12 +51,17 @@
 # The result is registered so the update task below can run only when the
 # source task actually created or changed something: a steady-state re-run
 # must not re-trigger the SCM sync (that is what makes the idempotence
-# step of the Molecule scenarios pass with zero changed tasks).
+# step of the Molecule scenarios pass with zero changed tasks). The hash of
+# the referenced file (inventory/hosts.yml) rides in source_vars, so a
+# content-only edit to that file surfaces as a change to the source object
+# and re-opens this gate; when the file is unchanged the stored hash matches
+# and the steady-state re-run still reports zero changed tasks.
 - name: Add 20031 inventory source
   ctrliq.ascender.inventory_source:
     name: "20031-source"
     description: "20031 Inventory"
     source_path: "inventory/hosts.yml"
+    source_vars: { hosts_hash: "{{ lookup('file', 'inventory/hosts.yml') | hash('sha256') }}" }
     source: "scm"
     source_project: "rel_labs"
     inventory: "20031 Inventory"

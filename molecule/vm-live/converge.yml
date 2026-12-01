@@ -1,0 +1,187 @@
+---
+# Converge — run the libvirt_vm role's live contracts on the lab host
+# (design D4). The gate play (imported first) makes this reachable only
+# against an allowlisted lab host with both key files present.
+#
+# Contracts and their spec IDs:
+#   -007/-008 — vm-live-a created with the state passed capitalized
+#               ("Present", as a survey answer can arrive); the role's
+#               reported details are captured for verify.
+#   -016      — vm-live-b created with autostart off and a one-attempt IP
+#               budget; the expected IP-wait failure is captured.
+#   -009      — the role re-run against the existing vm-live-a; the
+#               already-exists failure is captured.
+#   -015      — an orphan file at vm-live-orphan's disk path; the failure
+#               is captured and the file removed immediately after.
+#
+# The whole run sits in a block whose rescue records the failure, destroys
+# both VMs and removes the orphan file (errors ignored), and re-fails with
+# the recorded message — the stranding guarantee: an unexpected failure
+# never leaves a vm-live-* VM behind (cleanup is the second safety net).
+- import_playbook: gate.yml
+
+- name: Converge — the vm-live create and failure contracts
+  hosts: vm_live_hosts
+  gather_facts: false
+  vars:
+    vm_live_capture_dir: /tmp/vm-live-captures
+    # The role defaults (roles/libvirt_vm/defaults/main.yml).
+    vm_live_pool_dir: /vmstore/vms
+    pubkey_file: "{{ lookup('ansible.builtin.env', 'VM_LIVE_PUBKEY_FILE') }}"
+    # The role decodes public_key from base64 by default
+    # (libvirt_vm_public_key_b64: true), as the ssh_keys credential
+    # injects it.
+    pubkey_b64: "{{ lookup('ansible.builtin.file', pubkey_file) | b64encode }}"
+  tasks:
+    - name: Remove the capture directory from a previous run
+      ansible.builtin.file:
+        path: "{{ vm_live_capture_dir }}"
+        state: absent
+        recurse: true
+
+    - name: Create the capture directory
+      ansible.builtin.file:
+        path: "{{ vm_live_capture_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Run the create and failure contracts
+      block:
+        - name: Create vm-live-a (state capitalized, as a survey answer can arrive)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                libvirt_vm_state: "Present"
+                libvirt_vm_name: vm-live-a
+                public_key: "{{ pubkey_b64 }}"
+
+        # The role publishes libvirt_vm_ip as a host fact (set_fact in the
+        # role) after IP discovery; record it for verify's -012 assert.
+        - name: Record vm-live-a's reported details for verify
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-live/converge.yml: the role's own
+              # reported facts, for verify's asserts.
+              vm: vm-live-a
+              reported_ip: {{ libvirt_vm_ip | to_json }}
+            dest: "{{ vm_live_capture_dir }}/vm-live-a.yml"
+
+        - name: Create vm-live-b with a one-attempt IP budget (expected to fail at the IP wait)
+          block:
+            - name: Run the role against vm-live-b (expected to fail on the IP wait)
+              ansible.builtin.include_role:
+                name: libvirt_vm
+                apply:
+                  vars:
+                    libvirt_vm_state: present
+                    libvirt_vm_name: vm-live-b
+                    public_key: "{{ pubkey_b64 }}"
+                    libvirt_vm_autostart: false
+                    libvirt_vm_ip_retries: 1
+                    libvirt_vm_ip_delay: 1
+          rescue:
+            - name: Record vm-live-b's captured IP-budget failure
+              ansible.builtin.copy:
+                content: |
+                  # Captured by molecule/vm-live/converge.yml (expected,
+                  # by design).
+                  failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+                  msg: {{ ansible_failed_result.msg | default('') | to_json }}
+                dest: "{{ vm_live_capture_dir }}/fail-ip-budget.yml"
+
+        - name: "Re-run the role against the existing vm-live-a (expected to fail: already exists)"
+          block:
+            - name: Run the role against vm-live-a again (expected to fail on already-exists)
+              ansible.builtin.include_role:
+                name: libvirt_vm
+                apply:
+                  vars:
+                    libvirt_vm_state: present
+                    libvirt_vm_name: vm-live-a
+                    public_key: "{{ pubkey_b64 }}"
+          rescue:
+            - name: Record the already-exists failure
+              ansible.builtin.copy:
+                content: |
+                  # Captured by molecule/vm-live/converge.yml (expected,
+                  # by design).
+                  failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+                  msg: {{ ansible_failed_result.msg | default('') | to_json }}
+                dest: "{{ vm_live_capture_dir }}/fail-already-exists.yml"
+
+        - name: Write the orphan overlay file
+          ansible.builtin.copy:
+            content: orphan
+            dest: "{{ vm_live_pool_dir }}/vm-live-orphan.qcow2"
+
+        - name: "Run the role against vm-live-orphan (expected to fail: orphan disk)"
+          block:
+            - name: Run the role with the orphan disk in place (expected to fail)
+              ansible.builtin.include_role:
+                name: libvirt_vm
+                apply:
+                  vars:
+                    libvirt_vm_state: present
+                    libvirt_vm_name: vm-live-orphan
+                    public_key: "{{ pubkey_b64 }}"
+          rescue:
+            - name: Record the orphaned-overlay failure
+              ansible.builtin.copy:
+                content: |
+                  # Captured by molecule/vm-live/converge.yml (expected,
+                  # by design).
+                  failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+                  msg: {{ ansible_failed_result.msg | default('') | to_json }}
+                dest: "{{ vm_live_capture_dir }}/fail-orphan.yml"
+          always:
+            - name: Remove the orphan file (immediately after capture)
+              ansible.builtin.file:
+                path: "{{ vm_live_pool_dir }}/vm-live-orphan.qcow2"
+                state: absent
+      rescue:
+        - name: Record the unexpected failure
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-live/converge.yml (NOT expected —
+              # this failure is real and is re-raised below after cleanup).
+              failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+              msg: {{ ansible_failed_result.msg | default('') | to_json }}
+            dest: "{{ vm_live_capture_dir }}/fail-unexpected.yml"
+
+        - name: Destroy vm-live-a (errors ignored)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                libvirt_vm_state: absent
+                libvirt_vm_name: vm-live-a
+          ignore_errors: true
+
+        - name: Destroy vm-live-b (errors ignored)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                libvirt_vm_state: absent
+                libvirt_vm_name: vm-live-b
+          ignore_errors: true
+
+        - name: Remove the orphan overlay file (errors ignored)
+          ansible.builtin.file:
+            path: "{{ vm_live_pool_dir }}/vm-live-orphan.qcow2"
+            state: absent
+          ignore_errors: true
+
+        - name: Read back the recorded failure
+          ansible.builtin.slurp:
+            src: "{{ vm_live_capture_dir }}/fail-unexpected.yml"
+          register: vm_live_unexpected_raw
+
+        - name: Re-fail with the recorded message
+          ansible.builtin.fail:
+            msg: >-
+              vm-live converge failed:
+              {{ (vm_live_unexpected_raw.content | b64decode) | from_yaml | to_json }}
+              (vm-live-a/vm-live-b destroyed and the orphan file removed;
+              cleanup remains the second safety net)

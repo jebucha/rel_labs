@@ -1,0 +1,99 @@
+---
+# The shared gate for the vm-live scenario (design D4), imported first by
+# prepare, converge, verify, and cleanup. Molecule passes its own
+# --inventory to every playbook, so the repo's inventory/hosts.yml is not
+# consulted and `hosts: vm_hosts` would match nothing; the gate validates
+# the caller's environment and add_host's the lab target itself, so every
+# later play targets the vm_live_hosts group.
+#
+# It fails early with a named reason, before any task can touch the host:
+#   - VM_LIVE_HOST must name an allowlisted lab host (initially
+#     beast.johnbuchanan.net).
+#   - VM_LIVE_PUBKEY_FILE (the public key the role injects) and
+#     VM_LIVE_SSH_KEY (its private half, used only for the guest SSH
+#     checks) must both be regular files.
+#   - the private key must live outside the working tree (the same
+#     keep-secrets-out-of-the-repo convention as .env).
+- name: Gate — validate the vm-live environment and define vm_live_hosts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    vm_live_host: "{{ lookup('ansible.builtin.env', 'VM_LIVE_HOST') }}"
+    vm_live_pubkey_file: "{{ lookup('ansible.builtin.env', 'VM_LIVE_PUBKEY_FILE') }}"
+    vm_live_ssh_key: "{{ lookup('ansible.builtin.env', 'VM_LIVE_SSH_KEY') }}"
+    project_directory: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+    # The allowlisted lab hosts, keyed by name, carrying the repo
+    # inventory's ansible_host (inventory/hosts.yml) so the connection
+    # does not depend on local DNS for the name.
+    lab_hosts:
+      beast.johnbuchanan.net:
+        ansible_host: 192.168.1.239
+    # The SSH user on the lab host (adjust here if the lab changes it).
+    vm_live_user: john
+  tasks:
+    - name: Fail early unless VM_LIVE_HOST is a known lab host
+      ansible.builtin.assert:
+        that:
+          - vm_live_host | length > 0
+          - vm_live_host in lab_hosts
+        fail_msg: >-
+          The vm-live scenario creates and destroys lab VMs on the host
+          named by VM_LIVE_HOST and only runs against the lab. Set
+          VM_LIVE_HOST to one of {{ lab_hosts | join(' or ') }}, plus
+          VM_LIVE_PUBKEY_FILE and VM_LIVE_SSH_KEY (both files must
+          exist; the private key outside the working tree).
+          VM_LIVE_HOST is {{ vm_live_host | default('<unset>') }}.
+        quiet: true
+
+    - name: Stat the key files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ vm_live_pubkey_file }}"
+        - "{{ vm_live_ssh_key }}"
+      register: gate_key_stats
+
+    # Two asserts: a missing path stats to {exists: false} with no other
+    # keys, so the isreg check can only run once existence holds.
+    - name: Fail early unless both key files exist
+      ansible.builtin.assert:
+        that:
+          - gate_key_stats.results | selectattr('stat.exists') | list | length == 2
+        fail_msg: >-
+          VM_LIVE_PUBKEY_FILE ({{ vm_live_pubkey_file }}) and
+          VM_LIVE_SSH_KEY ({{ vm_live_ssh_key }}) must both exist on the
+          machine running the scenario; missing:
+          {{ (gate_key_stats.results | rejectattr('stat.exists')
+              | map(attribute='item') | reject('equalto', '') | list
+              | default(['<both variables unset>'], true) | join(', ')) }}
+        quiet: true
+
+    - name: Fail early unless both key files are regular files
+      ansible.builtin.assert:
+        that:
+          - gate_key_stats.results | selectattr('stat.isreg') | list | length == 2
+        fail_msg: >-
+          VM_LIVE_PUBKEY_FILE ({{ vm_live_pubkey_file }}) and
+          VM_LIVE_SSH_KEY ({{ vm_live_ssh_key }}) must both be regular
+          files.
+        quiet: true
+
+    - name: Fail early unless the private key is outside the working tree
+      ansible.builtin.assert:
+        that:
+          - not (vm_live_ssh_key is match("^{{ project_directory | regex_escape }}/"))
+          - not ((vm_live_ssh_key | realpath) is match("^{{ project_directory | regex_escape }}/"))
+        fail_msg: >-
+          VM_LIVE_SSH_KEY ({{ vm_live_ssh_key }}) must live outside the
+          working tree ({{ project_directory }}); private keys stay out of
+          the repo, as with the .env convention.
+        quiet: true
+
+    - name: Define the lab host in the vm_live_hosts group
+      ansible.builtin.add_host:
+        hostname: "{{ vm_live_host }}"
+        groups: vm_live_hosts
+        ansible_host: "{{ lab_hosts[vm_live_host].ansible_host }}"
+        ansible_user: "{{ vm_live_user }}"
+        ansible_become: true

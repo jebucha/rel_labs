@@ -14,8 +14,15 @@
 #   T-ASCENDER-INVENTORY-BOOTSTRAP-004 — MOLECULE_STUB_SOURCE_DELAY_SECONDS=3 (chain completes despite the delay)
 #   T-ASCENDER-INVENTORY-BOOTSTRAP-006 — update job resolved for 20031-source within 20031 Inventory
 #   T-ASCENDER-INVENTORY-BOOTSTRAP-008 — MOLECULE_STUB_SEED=stale-source (stale source_path patched back)
-# The -007 hook is the built-in idempotence step configured in
-# molecule/default/molecule.yml; -005 lives in molecule/exhaust/verify.yml.
+#   T-ASCENDER-INVENTORY-BOOTSTRAP-009 — MOLECULE_STUB_SEED=stale-hash (stale hosts_hash patched back to the file's content hash)
+#   T-ASCENDER-CONTROL-PLANE-OBJECTS-001 — ssh_keys credential type (kind, fields, secret flags, extra-vars injectors)
+#   T-ASCENDER-CONTROL-PLANE-OBJECTS-003 — deploy_prometheus_server job template's full fields
+#   T-ASCENDER-CONTROL-PLANE-OBJECTS-004 — create_rocky10_vm job template (playbook target, credentials, survey)
+# T-ASCENDER-INVENTORY-BOOTSTRAP-007 and T-ASCENDER-CONTROL-PLANE-OBJECTS-002
+# both ride the built-in idempotence step configured in
+# molecule/default/molecule.yml (a re-run that reports any changed task
+# fails the step); T-ASCENDER-INVENTORY-BOOTSTRAP-005 lives in
+# molecule/exhaust/verify.yml.
 
 - name: Verify the bootstrapped state against the stub Ascender API
   hosts: localhost
@@ -26,7 +33,25 @@
     organization_name: "20031"
     inventory_name: "20031 Inventory"
     source_name: "20031-source"
+    # -009: the content hash of the checked-out inventory file the source
+    # points at, recomputed here (repo-absolute, mirroring the scenario's use
+    # of MOLECULE_PROJECT_DIRECTORY) so the assertion never hardcodes a
+    # literal that would rot when the file changes. The playbook embeds this
+    # same value in the source's source_vars.hosts_hash.
+    expected_hosts_hash: >-
+      {{ lookup('file', lookup('env', 'MOLECULE_PROJECT_DIRECTORY') ~ '/inventory/hosts.yml')
+         | hash('sha256') }}
     job_template_name: "deploy_prometheus_server"
+    vm_job_template_name: "create_rocky10_vm"
+    credential_type_name: "ssh_keys"
+    # The expected extra-vars injector templates, with the '{{' escaping
+    # custom_credentials.yml uses so the literal '{{ ... }}' survives
+    # templating (a that: expression is templated before it is evaluated,
+    # so the literal cannot be written inline).
+    injector_public_key: "{{ '{{' }} pubkey {{ '}}' }}"
+    injector_private_key: "{{ '{{' }} privkey {{ '}}' }}"
+    injector_privkey_pass: "{{ '{{' }} privkeypass {{ '}}' }}"
+    injector_keypair_label: "{{ '{{' }} keypair_name {{ '}}' }}"
   tasks:
     - name: Fetch the 20031 organization
       ansible.builtin.uri:
@@ -38,7 +63,20 @@
       ansible.builtin.set_fact:
         org_id: >-
           {{ (orgs.json.results
-              | selectattr('name', 'equalto', organization_name) | first).id | string }}
+               | selectattr('name', 'equalto', organization_name) | first).id | string }}
+
+    - name: Fetch the rel_labs project
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/projects/?name=rel_labs"
+        method: GET
+      register: projects
+
+    - name: Set the project fact
+      ansible.builtin.set_fact:
+        project: >-
+          {{ projects.json.results
+             | selectattr('name', 'equalto', 'rel_labs')
+             | first | default({}) }}
 
     - name: Fetch the inventory
       ansible.builtin.uri:
@@ -80,6 +118,33 @@
              | selectattr('inventory_source', 'equalto', source.id | default(''))
              | first | default({}) }}
 
+    - name: Fetch the ssh_keys credential type
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/credential_types/?name={{ credential_type_name }}"
+        method: GET
+      register: credential_types
+
+    - name: Set the credential type fact
+      ansible.builtin.set_fact:
+        credential_type: >-
+          {{ credential_types.json.results
+             | selectattr('name', 'equalto', credential_type_name)
+             | first | default({}) }}
+
+    # The static credentials list view: the job_template module name-resolves
+    # each template credential against it, so verify pins the three records
+    # it must serve.
+    - name: Fetch the credentials
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/credentials/"
+        method: GET
+      register: credentials
+
+    - name: Set the credential names fact
+      ansible.builtin.set_fact:
+        credential_names: >-
+          {{ credentials.json.results | map(attribute='name') | sort }}
+
     - name: Fetch the job template
       ansible.builtin.uri:
         url: "{{ stub_api }}/job_templates/?name={{ job_template_name | urlencode }}&organization={{ org_id }}"
@@ -93,6 +158,65 @@
              | selectattr('name', 'equalto', job_template_name)
              | first | default({}) }}
 
+    - name: Fetch the Prometheus template's credentials
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/{{ job_template.id | default('') }}/credentials/"
+        method: GET
+      register: prometheus_creds
+
+    - name: Set the Prometheus credential names fact
+      ansible.builtin.set_fact:
+        prometheus_credential_names: >-
+          {{ prometheus_creds.json.results | map(attribute='name') | sort }}
+
+    - name: Fetch the create_rocky10_vm job template
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/?name={{ vm_job_template_name | urlencode }}&organization={{ org_id }}"
+        method: GET
+      register: vm_job_templates
+
+    - name: Set the VM job template fact
+      ansible.builtin.set_fact:
+        vm_template: >-
+          {{ vm_job_templates.json.results
+             | selectattr('name', 'equalto', vm_job_template_name)
+             | first | default({}) }}
+
+    - name: Fetch the VM template's credentials
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/{{ vm_template.id | default('') }}/credentials/"
+        method: GET
+      register: vm_creds
+
+    - name: Set the VM credential names fact
+      ansible.builtin.set_fact:
+        vm_credential_names: >-
+          {{ vm_creds.json.results | map(attribute='name') | sort }}
+
+    - name: Fetch the VM template's survey spec
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/{{ vm_template.id | default('') }}/survey_spec/"
+        method: GET
+      register: vm_survey_raw
+
+    - name: Set the VM survey spec fact
+      ansible.builtin.set_fact:
+        vm_survey: "{{ vm_survey_raw.json }}"
+
+    # One fact per survey question, keyed by the question's variable, so the
+    # assertions below can check each question structurally. A question the
+    # survey no longer carries leaves its fact undefined and fails the assert.
+    - name: Set a fact for each of the six survey questions
+      ansible.builtin.set_fact:
+        "{{ item }}": "{{ vm_survey.spec | selectattr('variable', 'equalto', item) | first }}"
+      loop:
+        - libvirt_vm_name
+        - libvirt_vm_state
+        - libvirt_vm_memory_mb
+        - libvirt_vm_vcpus
+        - libvirt_vm_disk_gb
+        - libvirt_vm_bridge
+
     - name: Assert the bootstrapped state
       ansible.builtin.assert:
         that:
@@ -105,13 +229,86 @@
           - source.inventory | string == inventory.id | string
           # -008: the stale seeded source_path was patched back to the configured value.
           - source.source_path == 'inventory/hosts.yml'
-          # -001/-002/-003/-004/-006/-008: an update job was triggered and did not fail.
+          # -009: the source's stored hosts_hash carries the current file's content
+          # hash (a stale seeded hash was patched back to it), so a content-only
+          # edit re-triggers the source update.
+          - (source.source_vars | from_json).hosts_hash == expected_hosts_hash
+          # -001/-002/-003/-004/-006/-008/-009: an update job was triggered and did not fail.
           - update_job.id is defined
           - update_job.status not in ['failed', 'error']
-          # -001: light existence check for the job-template task (contract not yet spec'd).
+          # T-ASCENDER-CONTROL-PLANE-OBJECTS-001: the ssh_keys credential type.
+          - credential_type.name == credential_type_name
+          - credential_type.kind == 'cloud'
+          - credential_type.inputs.fields | length == 4
+          - (credential_type.inputs.fields | selectattr('id', 'equalto', 'pubkey') | first).secret == true
+          - (credential_type.inputs.fields | selectattr('id', 'equalto', 'privkey') | first).secret == true
+          - (credential_type.inputs.fields | selectattr('id', 'equalto', 'privkeypass') | first).secret == true
+          - (credential_type.inputs.fields | selectattr('id', 'equalto', 'keypair_name') | first).secret | default(false) | bool == false
+          - credential_type.injectors.extra_vars['public_key'] == injector_public_key
+          - credential_type.injectors.extra_vars['private_key'] == injector_private_key
+          - credential_type.injectors.extra_vars['privkey_pass'] == injector_privkey_pass
+          - credential_type.injectors.extra_vars['keypair_label'] == injector_keypair_label
+          # The static credentials view carries the three records the
+          # job templates name-resolve against.
+          - credential_names == ['ascender_2026_keypair', 'ascender_api', 'ascender_machine_key']
+          # T-ASCENDER-CONTROL-PLANE-OBJECTS-003: the Prometheus job template's full fields.
           - job_template.name == job_template_name
           - job_template.job_type == 'run'
+          - job_template.organization | string == org_id
+          - job_template.project | string == project.id | string
+          - job_template.inventory | string == inventory.id | string
+          - job_template.playbook == 'deploy_prometheus.yml'
+          - prometheus_credential_names == ['ascender_api', 'ascender_machine_key']
+          # T-ASCENDER-CONTROL-PLANE-OBJECTS-004: the VM job template and its survey.
+          - vm_template.name == vm_job_template_name
+          - vm_template.organization | string == org_id
+          - vm_template.project | string == project.id | string
+          - vm_template.inventory | string == inventory.id | string
+          - vm_template.playbook == 'create_rocky_vm.yml'
+          - vm_credential_names == ['ascender_2026_keypair', 'ascender_machine_key']
+          - vm_template.allow_simultaneous == false
+          - vm_template.survey_enabled == true
+          - vm_survey.spec | length == 6
+          # Six questions, asserted structurally by variable (the per-question
+          # facts are set by the loop above; a missing question is undefined
+          # and fails the first assertion that touches it).
+          - libvirt_vm_name.type == 'text'
+          - libvirt_vm_name.required == true
+          - libvirt_vm_state.type == 'multiplechoice'
+          - libvirt_vm_state.choices == ['present', 'absent']
+          - libvirt_vm_state.default == 'present'
+          - libvirt_vm_state.required == true
+          - libvirt_vm_memory_mb.type == 'integer'
+          - libvirt_vm_memory_mb.min == 1024
+          - libvirt_vm_memory_mb.max == 65536
+          - libvirt_vm_memory_mb.default == 2048
+          - libvirt_vm_memory_mb.required == true
+          - libvirt_vm_vcpus.type == 'integer'
+          - libvirt_vm_vcpus.min == 1
+          - libvirt_vm_vcpus.max == 16
+          - libvirt_vm_vcpus.default == 2
+          - libvirt_vm_vcpus.required == true
+          - libvirt_vm_disk_gb.type == 'integer'
+          - libvirt_vm_disk_gb.min == 20
+          - libvirt_vm_disk_gb.max == 500
+          - libvirt_vm_disk_gb.default == 30
+          - libvirt_vm_disk_gb.required == true
+          - libvirt_vm_bridge.type == 'multiplechoice'
+          - libvirt_vm_bridge.choices == ['bridge0', 'bridge1']
+          - libvirt_vm_bridge.default == 'bridge0'
+          - libvirt_vm_bridge.required == true
+          # The survey's integer minimums must not go below the role's
+          # validation lower bounds (memory 1024, vcpus 1, disk 20): the
+          # survey cannot ask for values the role would reject.
+          - libvirt_vm_memory_mb.min | int >= 1024
+          - libvirt_vm_vcpus.min | int >= 1
+          - libvirt_vm_disk_gb.min | int >= 20
         fail_msg: >-
           Bootstrapped state is wrong: org_id={{ org_id }}
           inventory={{ inventory }} source={{ source }}
           update_job={{ update_job }} job_template={{ job_template }}
+          credential_type={{ credential_type }} project={{ project }}
+          credential_names={{ credential_names }}
+          prometheus_credential_names={{ prometheus_credential_names }}
+          vm_template={{ vm_template }} vm_credential_names={{ vm_credential_names }}
+          vm_survey={{ vm_survey }}

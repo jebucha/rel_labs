@@ -1,10 +1,15 @@
 ---
 # Default scenario: full bootstrap plus a steady-state re-run against the
 # stub Ascender (molecule/stub_ascender.py, started by prepare). Covers spec
-# scenarios T-ASCENDER-INVENTORY-BOOTSTRAP-001, -003, -004, -006 and -007
-# (the idempotence step is -007); the -002 and -008 variants run this same
-# scenario with the stub's MOLECULE_STUB_* knobs exported by the caller
-# (see the spec's Test Requirement blocks).
+# scenarios T-ASCENDER-INVENTORY-BOOTSTRAP-001, -003, -004, -006 and -007,
+# and T-ASCENDER-CONTROL-PLANE-OBJECTS-001, -003 and -004 (the credential
+# type and both job templates, asserted in verify.yml); the idempotence
+# step is T-ASCENDER-INVENTORY-BOOTSTRAP-007 and
+# T-ASCENDER-CONTROL-PLANE-OBJECTS-002 (a re-run with zero changed tasks,
+# including the credential type and both job template tasks). The -002 and
+# -008 inventory-bootstrap variants run this same scenario with the stub's
+# MOLECULE_STUB_* knobs exported by the caller (see the specs' Test
+# Requirement blocks).
 driver:
   name: default
   options:

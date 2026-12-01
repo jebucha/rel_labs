@@ -1,16 +1,56 @@
 # rel_labs
 
-Ansible playbooks that bootstrap the lab's Ascender control plane: the
-`20031` inventory, its `20031-source` inventory source (an SCM-backed sync
-of this repo), and the `deploy_prometheus_server` job template.
+Ansible playbooks for the lab's Ascender control plane and the lab VMs it
+manages: the `20031` inventory and its `20031-source` inventory source (an
+SCM-backed sync of this repo), the `ssh_keys` custom credential type, the
+`deploy_prometheus_server` and `create_rocky10_vm` job templates, and the
+`libvirt_vm` role that creates and destroys Rocky 10 VMs from the lab's
+template image.
 
-- `ascender_as_code.yml` — the entry point (also the playbook the
-  `rel_labs` project syncs for its job templates).
-- `build_inventory.yml` — the inventory bootstrap it includes.
-- `collections/` — the local `ctrliq.ascender` collection plus the
-  required AWS collections; `ansible.cfg` points the playbooks at it.
+## Layout
+
+- `ascender_as_code.yml` — the entry point (also the playbook the `rel_labs`
+  project syncs for its job templates). Builds, in order: the inventory
+  chain, the credentials, and the two job templates.
+- `build_inventory.yml` — the inventory bootstrap it includes: the `20031
+  Inventory` inventory, the `20031-source` source, the triggered update
+  job, and the shared visibility waits.
+- `custom_credentials.yml` — the `ssh_keys` custom credential type
+  (`kind: cloud`; fields `pubkey`/`privkey`/`privkeypass` secret,
+  `keypair_name` not) with its extra-vars injectors (`public_key`,
+  `private_key`, `privkey_pass`, `keypair_label`).
+- `create_rocky_vm.yml` — the `create_rocky10_vm` job template's target:
+  runs the `libvirt_vm` role on the `vm_hosts` group (`present` creates a
+  VM from the template, `absent` destroys it and removes its overlay disk).
+- `deploy_prometheus.yml` — the `deploy_prometheus_server` job template's
+  target: deploys the Prometheus stack to the `prometheus` group.
+- `roles/` — `libvirt_vm` (input validation, thin-overlay creation from the
+  template, cloud-init users, autostart, IP discovery, destruction) plus
+  the vendored monitoring roles (`prometheus`, `node_exporter`,
+  `blackbox_exporter`).
+- `inventory/hosts.yml` — the static inventory: `rocky` (the lab hosts,
+  including `beast.johnbuchanan.net`), `vm_hosts` (the VM host),
+  `prometheus`, `debian`, and `ubuntu` groups.
+- `tasks/wait_visible.yml` — the shared visibility wait the bootstrap
+  chains poll (30 attempts, 2 s delay).
+- `collections/` — `requirements.yml` (the only tracked file) plus
+  `ansible_collections/`, the install artifact the playbooks and scenarios
+  resolve from.
+- `molecule/` — the test scenarios, plus `stub_ascender.py` (a small fake
+  of the Ascender API on port 18071 that the stub-backed scenarios start
+  and stop themselves).
 
 ## Development
+
+### Setup
+
+Install the collections the playbooks and scenarios resolve from (only
+`collections/requirements.yml` is tracked — `ansible_collections/` is an
+install artifact):
+
+```sh
+ansible-galaxy collection install -r collections/requirements.yml
+```
 
 ### Environment
 
@@ -28,41 +68,94 @@ of this repo), and the `deploy_prometheus_server` job template.
   `molecule --version` should then print
   `molecule 26.11.0 using python 3.13` with `ansible: 2.19.11`.
 
+### The `create_rocky10_vm` survey
+
+The VM job template is survey-driven: its `Create Rocky VM Vars` survey
+collects the role's inputs as extra vars —
+
+| Question | Variable | Type | Bounds / choices | Default |
+|----------|----------|------|------------------|---------|
+| VM Name | `libvirt_vm_name` | text | — | — |
+| VM State | `libvirt_vm_state` | multiplechoice | `present` / `absent` | `present` |
+| VM Memory | `libvirt_vm_memory_mb` | integer | 1024–65536 | 2048 |
+| Vcpu Count | `libvirt_vm_vcpus` | integer | 1–16 | 2 |
+| Disk Size | `libvirt_vm_disk_gb` | integer | 20–500 | 30 |
+| VM Bridge | `libvirt_vm_bridge` | multiplechoice | `bridge0` / `bridge1` | `bridge0` |
+
+The role validates every input (naming the allowed values and the received
+value) before issuing any libvirt command, and `allow_simultaneous` is
+false so only one VM job runs at a time.
+
 ### Tests (Molecule scenarios)
 
-The scenarios live under `molecule/`. The two stub-backed ones run
-entirely locally against `molecule/stub_ascender.py` (a small fake of the
-Ascender API on port 18071 that the scenarios start and stop themselves)
-and take roughly a minute each:
+The scenarios live under `molecule/`. Three run entirely locally and fast:
 
-```sh
-molecule test            # default scenario — happy path + idempotence re-run
-molecule test -s exhaust # source never becomes visible — exact failure contract
-```
+| Scenario | Command | What it does | Rough runtime |
+|----------|---------|--------------|---------------|
+| `default` | `molecule test -s default` | Full bootstrap against the stub Ascender, a steady-state re-run (the idempotence step), and verify asserting the whole control-plane contract (inventory chain, credential type, both job templates, the survey) | ~1 minute |
+| `exhaust` | `molecule test -s exhaust` | The source never becomes visible — the visibility wait's exact failure contract | ~2 minutes |
+| `vm-contract` | `molecule test -s vm-contract` | The `libvirt_vm` role's six input-validation failure contracts, run against `localhost` — no stub, no API, no libvirt (the validations all precede the role's first libvirt call) | seconds |
+
+The `default` and `exhaust` scenarios are stub-backed: `prepare` starts
+`molecule/stub_ascender.py` on port 18071 and `cleanup` stops it. The
+stub's state knobs drive additional matrix variants (seeded list views,
+delayed visibility, never-visible source); see `molecule/stub_ascender.py`
+for the `MOLECULE_STUB_*` environment variables.
 
 (Plain `molecule test` runs only the `default` scenario — Molecule's
-`--scenario-name` default; pass `--all` to run every scenario, which
-includes the gated live one below.)
+`--scenario-name` default; pass `-s <name>` to target a specific one.)
 
-The stub's state knobs drive the additional matrix variants (seeded list
-views, delayed visibility, never-visible source); see
-`molecule/stub_ascender.py` for the `MOLECULE_STUB_*` environment
-variables.
+### The gated lab scenarios
 
-### The live scenario
+Two scenarios touch the lab and are run only when intentionally testing
+against it:
 
-`molecule test -s live` is the gated, destructive scenario: its `prepare`
-deletes the bootstrapped objects (inventory, source, job template) on the
-real lab Ascender, and `converge` re-bootstraps them from scratch.
-`prepare` refuses to run unless `CONTROLLER_HOST` names one of the lab
-hosts allowlisted in `molecule/live/prepare.yml` and live credentials are
-exported:
+- `molecule test -s live` (a few minutes) is destructive for the control
+  plane: its `prepare` deletes the bootstrapped objects (inventory,
+  source, job template) on the real lab Ascender and `converge`
+  re-bootstraps them from scratch. `prepare` refuses to run unless
+  `CONTROLLER_HOST` names one of the lab hosts allowlisted in
+  `molecule/live/prepare.yml` and live credentials are exported:
+
+  ```sh
+  export CONTROLLER_HOST="http://ascender.jebucha.com"
+  export CONTROLLER_OAUTH_TOKEN="..."   # or CONTROLLER_USERNAME / CONTROLLER_PASSWORD
+  molecule test -s live
+  ```
+
+  The local `.env` file holds the live credentials; it is untracked —
+  never commit it.
+
+- `molecule test -s vm-live` (roughly 10–20 minutes) creates and destroys
+  the lab VMs `vm-live-a` and `vm-live-b` (plus a transient
+  `vm-live-orphan` overlay file) on the VM host, exercising the role's
+  create / IP / autostart / destroy contracts and its already-exists,
+  orphaned-overlay, and IP-timeout failures. Its shared gate play
+  (`molecule/vm-live/gate.yml`) fails early with a named reason unless:
+
+  ```sh
+  export VM_LIVE_HOST="beast.johnbuchanan.net"   # allowlisted in gate.yml
+  export VM_LIVE_PUBKEY_FILE="$HOME/.ssh/id_ed25519.pub"
+  export VM_LIVE_SSH_KEY="$HOME/.ssh/id_ed25519"
+  molecule test -s vm-live
+  ```
+
+  `VM_LIVE_PUBKEY_FILE` is the public key the role injects into the VMs
+  (base64-encoded, as the `ssh_keys` credential does) and `VM_LIVE_SSH_KEY`
+  is its private half, used only for the guest SSH-login asserts. The
+  private key must live outside the working tree — the same
+  keep-secrets-out-of-the-repo convention as `.env`.
+
+### Recovering a stranded VM
+
+If a VM run ever stops mid-create (for example, an SSH drop), the
+`vm-live` scenario's cleanup — or a manual equivalent on the VM host —
+restores the clean state:
 
 ```sh
-export CONTROLLER_HOST="http://ascender.jebucha.com"
-export CONTROLLER_OAUTH_TOKEN="..."   # or CONTROLLER_USERNAME / CONTROLLER_PASSWORD
-molecule test -s live
+# run the create_rocky10_vm job template with VM State = absent
+# (extra var libvirt_vm_state=absent), or directly on the VM host:
+sudo virsh -c qemu:///system destroy <vm-name>   # only if still running
+sudo virsh -c qemu:///system undefine <vm-name>
+sudo rm /vmstore/vms/<vm-name>.qcow2             # the overlay disk; the template is never touched
 ```
-
-The local `.env` file holds the live credentials; it is untracked — never
-commit it.

@@ -1,0 +1,209 @@
+---
+# Captures the libvirt_vm role's six input-validation failures (spec
+# T-LIBVIRT-VM-MANAGEMENT-001 through -006) by running the real role against
+# localhost with deliberately invalid inputs. The validations all precede
+# the role's first libvirt call (List existing libvirt domains), so the
+# scenario needs no libvirt, no API, and no hardware: each run fails on an
+# assert/fail task and the rescue records the failure in its own state file
+# (the exhaust scenario's capture pattern), so `molecule test` exits 0 and
+# verify.yml can assert on it.
+#
+# Six explicit block/rescue pairs (not a loop: a loop failure would capture
+# only the first case). Each case supplies valid sibling inputs so it trips
+# exactly its target assert and no earlier one:
+#   -001 invalid state        -> no sibling inputs needed (fails first)
+#   -002 invalid name         -> valid public_key (the key check precedes it)
+#   -003 non-OpenSSH user key -> valid public_key (the key check runs first,
+#                                libvirt_vm_users_yaml is left empty)
+#   -004 disallowed bridge    -> valid public_key
+#   -005 disk path = template -> valid public_key
+#   -006 missing public_key   -> no public_key, no users_yaml override (that
+#                                missing key IS the failure under test)
+- name: Converge — capture the six validation failures
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    vm_contract_state_dir: >-
+      {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
+    # A genuine OpenSSH public key, base64-encoded the way the ssh_keys
+    # credential injects it: any valid key works, because every run below
+    # fails on a validation assert before the key is ever decoded and used.
+    valid_public_key: >-
+      c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUNvbnRyYWN0VGVzdEtleU1hdGVyaWFsMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIGNvbnRyYWN0LXRlc3Q=
+    # The role defaults' template path, written literally: include_role's
+    # apply vars are templated before the role's defaults are loaded, so the
+    # role var itself cannot be referenced from this playbook.
+    expected_template_path: /vmstore/vms/rocky10-template-10.3-20261112.0.qcow2
+    # The valid siblings the role would take from the survey defaults.
+    libvirt_vm_state: present
+    libvirt_vm_name: vm-contract-ok
+  tasks:
+    - name: Create the repo-local state directory
+      ansible.builtin.file:
+        path: "{{ vm_contract_state_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Remove captures from a previous run
+      ansible.builtin.file:
+        path: "{{ vm_contract_state_dir }}/fail-{{ item }}.yml"
+        state: absent
+      loop:
+        - invalid-state
+        - invalid-name
+        - non-openssh-key
+        - disallowed-bridge
+        - disk-is-template
+        - missing-public-key
+
+    - name: Case -001 — invalid state value
+      block:
+        # apply.vars (not include_role vars, which this ansible-core
+        # rejected as invalid): the vars apply to every task in the role and
+        # outrank its defaults, exactly as survey extra vars would.
+        - name: Run the role with an invalid state (expected to fail on state validation)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                libvirt_vm_state: bogus
+      rescue:
+        - name: Record the state-validation failure
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-contract/converge.yml when the
+              # libvirt_vm role failed on its validation path (expected,
+              # by design).
+              failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+              msg: {{ ansible_failed_result.msg | default('') | to_json }}
+              # Doubled to_json so the JSON lands in the YAML as a plain
+              # string: a looped assert's top-level msg is the generic
+              # "One or more items failed", and the per-item messages (the
+              # ones that name the user) live in this full result.
+              result_json: {{ ansible_failed_result | default({}) | to_json | to_json }}
+            dest: "{{ vm_contract_state_dir }}/fail-invalid-state.yml"
+
+    - name: Case -002 — invalid VM name
+      block:
+        - name: Run the role with an invalid name (expected to fail on name validation)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                public_key: "{{ valid_public_key }}"
+                libvirt_vm_name: bad name!
+      rescue:
+        - name: Record the name-validation failure
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-contract/converge.yml when the
+              # libvirt_vm role failed on its validation path (expected,
+              # by design).
+              failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+              msg: {{ ansible_failed_result.msg | default('') | to_json }}
+              # Doubled to_json so the JSON lands in the YAML as a plain
+              # string: a looped assert's top-level msg is the generic
+              # "One or more items failed", and the per-item messages (the
+              # ones that name the user) live in this full result.
+              result_json: {{ ansible_failed_result | default({}) | to_json | to_json }}
+            dest: "{{ vm_contract_state_dir }}/fail-invalid-name.yml"
+
+    - name: Case -003 — user with a non-OpenSSH key
+      block:
+        - name: Run the role with a non-OpenSSH user key (expected to fail on user validation)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                public_key: "{{ valid_public_key }}"
+                libvirt_vm_users:
+                  - name: baduser
+                    ssh_authorized_keys:
+                      - not-an-openssh-key
+      rescue:
+        - name: Record the user-validation failure
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-contract/converge.yml when the
+              # libvirt_vm role failed on its validation path (expected,
+              # by design).
+              failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+              msg: {{ ansible_failed_result.msg | default('') | to_json }}
+              # Doubled to_json so the JSON lands in the YAML as a plain
+              # string: a looped assert's top-level msg is the generic
+              # "One or more items failed", and the per-item messages (the
+              # ones that name the user) live in this full result.
+              result_json: {{ ansible_failed_result | default({}) | to_json | to_json }}
+            dest: "{{ vm_contract_state_dir }}/fail-non-openssh-key.yml"
+
+    - name: Case -004 — disallowed bridge
+      block:
+        - name: Run the role with a disallowed bridge (expected to fail on network validation)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                public_key: "{{ valid_public_key }}"
+                libvirt_vm_bridge: bridge99
+      rescue:
+        - name: Record the network-validation failure
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-contract/converge.yml when the
+              # libvirt_vm role failed on its validation path (expected,
+              # by design).
+              failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+              msg: {{ ansible_failed_result.msg | default('') | to_json }}
+              # Doubled to_json so the JSON lands in the YAML as a plain
+              # string: a looped assert's top-level msg is the generic
+              # "One or more items failed", and the per-item messages (the
+              # ones that name the user) live in this full result.
+              result_json: {{ ansible_failed_result | default({}) | to_json | to_json }}
+            dest: "{{ vm_contract_state_dir }}/fail-disallowed-bridge.yml"
+
+    - name: Case -005 — disk path equal to the template
+      block:
+        - name: Run the role with the disk path set to the template (expected to fail on the template guard)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+            apply:
+              vars:
+                public_key: "{{ valid_public_key }}"
+                libvirt_vm_disk_path: "{{ expected_template_path }}"
+      rescue:
+        - name: Record the disk-path validation failure
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-contract/converge.yml when the
+              # libvirt_vm role failed on its validation path (expected,
+              # by design).
+              failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+              msg: {{ ansible_failed_result.msg | default('') | to_json }}
+              # Doubled to_json so the JSON lands in the YAML as a plain
+              # string: a looped assert's top-level msg is the generic
+              # "One or more items failed", and the per-item messages (the
+              # ones that name the user) live in this full result.
+              result_json: {{ ansible_failed_result | default({}) | to_json | to_json }}
+            dest: "{{ vm_contract_state_dir }}/fail-disk-is-template.yml"
+
+    - name: Case -006 — missing public key
+      block:
+        - name: Run the role with no public_key (expected to fail on the credential requirement)
+          ansible.builtin.include_role:
+            name: libvirt_vm
+      rescue:
+        - name: Record the missing-public-key failure
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/vm-contract/converge.yml when the
+              # libvirt_vm role failed on its validation path (expected,
+              # by design).
+              failed_task: {{ ansible_failed_task.name | default('') | to_json }}
+              msg: {{ ansible_failed_result.msg | default('') | to_json }}
+              # Doubled to_json so the JSON lands in the YAML as a plain
+              # string: a looped assert's top-level msg is the generic
+              # "One or more items failed", and the per-item messages (the
+              # ones that name the user) live in this full result.
+              result_json: {{ ansible_failed_result | default({}) | to_json | to_json }}
+            dest: "{{ vm_contract_state_dir }}/fail-missing-public-key.yml"
