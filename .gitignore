@@ -1,6 +1,7 @@
 .agents/
 .opencode/
 .molecule/
+collections/ansible_collections/
 
 # Live credentials (the .env file holds the lab Ascender token) — never commit.
 .env
