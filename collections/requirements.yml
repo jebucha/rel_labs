@@ -18,3 +18,5 @@ collections:
     version: "0.30.2"
   - name: community.libvirt
     version: ">=2.3.0"
+  - name: containers.podman
+    version: "1.21.2"
