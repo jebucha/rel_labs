@@ -1,5 +1,5 @@
 ---
-# rust-update scenario (spec T-RUST-SERVER-UPDATE-001 through -007): the
+# rust-update scenario (spec T-RUST-SERVER-UPDATE-001 through -008): the
 # rust_server role's update-detection / conditional-apply / summary
 # contracts, run against the real role with the scenario-local rustserver
 # stub (files/rustserver) instead of the production CLI. No stub API and

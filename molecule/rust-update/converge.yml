@@ -1,17 +1,20 @@
 ---
 # Captures the rust_server role's update contracts (spec
-# T-RUST-SERVER-UPDATE-001 through -007) by running the real role once per
+# T-RUST-SERVER-UPDATE-001 through -008) by running the real role once per
 # case against the scenario-local rustserver stub (files/rustserver), with
 # each case's behavior selected by the control file the stub reads
-# (design D3). Four cases cover the seven spec scenarios:
+# (design D3). Four cases cover the eight spec scenarios:
 #   update-available-plain      -> -001 (fact true + lowercase display),
 #                                  -004 (the u subcommand ran),
-#                                  -006 (summary success line)
+#                                  -006 (summary success line),
+#                                  -008 (mu ran after u)
 #   up-to-date                  -> -002 (fact false + lowercase display),
-#                                  -005 (no u invocation — the
+#                                  -005 (no u or mu invocation — the
 #                                  zero-changed evidence)
-#   update-available-ansi       -> -003 (ANSI-wrapped marker still detected)
-#   update-without-success-line -> -007 (summary fallback)
+#   update-available-ansi       -> -003 (ANSI-wrapped marker still
+#                                  detected), -008 (mu ran after u)
+#   update-without-success-line -> -007 (summary fallback),
+#                                  -008 (mu ran after u)
 #
 # Each case's role run happens in a nested ansible-playbook (run_case.yml)
 # so converge can capture the role's debug display lines — the lowercase
@@ -34,7 +37,8 @@
     # it with the scenario-local stub).
     rust_update_stub_bin: "{{ playbook_dir }}/files/rustserver"
     # The case matrix. The control file's case name also selects the stub's
-    # per-case invocation log, so each role run's cu/u calls stay isolated.
+    # per-case invocation log, so each role run's cu/u/mu calls stay
+    # isolated.
     rust_update_cases:
       - case: update-available-plain
         cu_mode: update-available

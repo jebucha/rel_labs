@@ -27,12 +27,14 @@ lab's Rust dedicated server for updates and applies them when available.
   target: deploys the Prometheus stack to the `prometheus` group.
 - `rust_update.yml` — the `update_rust_server` job template's target: runs
   the `rust_server` role on `rust.jebucha.com` (checks for a Rust server
-  update with the `rustserver` CLI and applies it when available).
+  update with the `rustserver` CLI, applies it when available, and then
+  updates the installed mods with the CLI's `mu` subcommand).
 - `roles/` — `libvirt_vm` (input validation, thin-overlay creation from the
   template, cloud-init users, autostart, IP discovery, destruction),
-  `rust_server` (Rust server update detection and conditional apply via the
-  `rustserver` CLI), plus the vendored monitoring roles (`prometheus`,
-  `node_exporter`, `blackbox_exporter`).
+  `rust_server` (Rust server update detection, conditional apply, and the
+  mods update that follows each apply, via the `rustserver` CLI), plus the
+  vendored monitoring roles (`prometheus`, `node_exporter`,
+  `blackbox_exporter`).
 - `inventory/hosts.yml` — the static inventory: `rocky` (the lab hosts,
   including `beast.johnbuchanan.net`), `vm_hosts` (the VM host),
   `prometheus`, `debian`, and `ubuntu` groups.
@@ -100,7 +102,7 @@ The scenarios live under `molecule/`. Four run entirely locally and fast:
 | `default` | `molecule test -s default` | Full bootstrap against the stub Ascender, a steady-state re-run (the idempotence step), and verify asserting the whole control-plane contract (inventory chain, credential type, all three job templates, the survey) | ~1 minute |
 | `exhaust` | `molecule test -s exhaust` | The source never becomes visible — the visibility wait's exact failure contract | ~2 minutes |
 | `vm-contract` | `molecule test -s vm-contract` | The `libvirt_vm` role's six input-validation failure contracts, run against `localhost` — no stub, no API, no libvirt (the validations all precede the role's first libvirt call) | seconds |
-| `rust-update` | `molecule test -s rust-update` | The `rust_server` role's update-detection / conditional-apply / summary contracts, run against `localhost` with a stubbed `rustserver` binary — no stub API, no real server | seconds |
+| `rust-update` | `molecule test -s rust-update` | The `rust_server` role's update-detection / conditional-apply / summary / mods-update contracts, run against `localhost` with a stubbed `rustserver` binary — no stub API, no real server | seconds |
 
 The `default` and `exhaust` scenarios are stub-backed: `prepare` starts
 `molecule/stub_ascender.py` on port 18071 and `cleanup` stops it. The

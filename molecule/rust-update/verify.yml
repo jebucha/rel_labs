@@ -1,6 +1,6 @@
 ---
 # Asserts the per-case captures converge.yml recorded (spec
-# T-RUST-SERVER-UPDATE-001 through -007). Each capture carries the case's
+# T-RUST-SERVER-UPDATE-001 through -008). Each capture carries the case's
 # detected fact, the nested run's stdout — which carries the role's debug
 # display lines, the lowercase fact display and the one-line update summary
 # — and the invocations the rustserver stub recorded for the case.
@@ -57,12 +57,13 @@
           - "'cu' in case_update_available_plain.invocations"
           - "'u' in case_update_available_plain.invocations"
           # T-RUST-SERVER-UPDATE-005 — the up-to-date case ran only the
-          # read-only check: no u invocation. With the check task pinned
-          # unchanged (changed_when: false, design D5) and u the role's
-          # only mutating task, that absence is the run's zero-changed
-          # evidence.
+          # read-only check: no u or mu invocation. With the check task
+          # pinned unchanged (changed_when: false, design D5) and the
+          # role's mutating tasks (u, mu) gated on the fact, that absence
+          # is the run's zero-changed evidence.
           - "'cu' in case_up_to_date.invocations"
           - "'u' not in case_up_to_date.invocations"
+          - "'mu' not in case_up_to_date.invocations"
           # T-RUST-SERVER-UPDATE-006 — the summary line carries the exit
           # code, the duration in Ansible's delta format, and SteamCMD's
           # success line.
@@ -76,6 +77,14 @@
           - "'rc=0' in summary_no_success"
           - "'no success line found' in summary_no_success"
           - "'Success! App' not in summary_no_success"
+          # T-RUST-SERVER-UPDATE-008 — the mods update follows the server
+          # update: each update-available case's stub-recorded invocations
+          # are ordered (one subcommand per line, appended in invocation
+          # order), so `mu` sits at an index after `u` in every one of
+          # them (design D5).
+          - case_update_available_plain.invocations.index('mu') > case_update_available_plain.invocations.index('u')
+          - case_update_available_ansi.invocations.index('mu') > case_update_available_ansi.invocations.index('u')
+          - case_update_without_success_line.invocations.index('mu') > case_update_without_success_line.invocations.index('u')
         fail_msg: >-
           rust_server role contracts wrong:
           plain={{ case_update_available_plain | default('missing') }}

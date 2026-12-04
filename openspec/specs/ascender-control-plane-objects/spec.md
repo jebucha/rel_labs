@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the control-plane objects the `ascender_as_code.yml` entry point bootstraps in Ascender beyond the inventory chain — the `ssh_keys` custom credential type and the `deploy_prometheus_server` and `create_rocky10_vm` job templates, including the VM job template's survey contract — and their stub-backed verification.
+Defines the control-plane objects the `ascender_as_code.yml` entry point bootstraps in Ascender beyond the inventory chain — the `ssh_keys` custom credential type and the `deploy_prometheus_server`, `create_rocky10_vm`, and `update_rust_server` job templates, including the VM job template's survey contract — and their stub-backed verification.
 
 ## Requirements
 
@@ -50,3 +50,24 @@ The entry point SHALL create a job template named `create_rocky10_vm` targeting 
 - **File**: molecule/default/verify.yml::T-ASCENDER-CONTROL-PLANE-OBJECTS-004
 - **Command**: molecule test -s default
 - **Pass**: Molecule exits 0; the verify step asserts against the (stub) Ascender API that the template targets `create_rocky_vm.yml`, carries the two credentials, has `allow_simultaneous` false and the survey enabled, and its survey spec contains the six questions exactly as listed — the integer minimums no lower than the role's validation lower bounds
+
+### Requirement: Rust server update job template
+The entry point SHALL create a job template named `update_rust_server` of job type `run` in organization `20031`, project `rel_labs`, inventory `20031 Inventory`, targeting playbook `rust_update.yml` with the `ascender_machine_key` credential, disallowing simultaneous runs, and asking for the job type on launch.
+
+#### Scenario: Fresh run creates the Rust update job template
+- **GIVEN** the `update_rust_server` job template does not exist
+- **WHEN** the playbook is run via the `ascender_as_code.yml` entry point
+- **THEN** the template exists with job type `run`, organization 20031, project `rel_labs`, inventory `20031 Inventory`, playbook `rust_update.yml`, the single credential `ascender_machine_key`, `allow_simultaneous` false, and `ask_job_type_on_launch` true
+- **ID**: T-ASCENDER-CONTROL-PLANE-OBJECTS-005
+- **File**: molecule/default/verify.yml::T-ASCENDER-CONTROL-PLANE-OBJECTS-005
+- **Command**: molecule test -s default
+- **Pass**: Molecule exits 0; the verify step asserts against the (stub) Ascender API that the template exists with job type `run`, organization 20031, project `rel_labs`, inventory `20031 Inventory`, playbook `rust_update.yml`, credentials exactly `ascender_machine_key`, `allow_simultaneous` false, and `ask_job_type_on_launch` true
+
+#### Scenario: Rust update job template re-run reports no change
+- **GIVEN** the `update_rust_server` job template already exists with the configured fields
+- **WHEN** the playbook is run again via the `ascender_as_code.yml` entry point
+- **THEN** the job template task reports no change and the scenario's idempotence step passes with zero changed tasks
+- **ID**: T-ASCENDER-CONTROL-PLANE-OBJECTS-006
+- **File**: molecule/default/molecule.yml::idempotence
+- **Command**: molecule test -s default
+- **Pass**: Molecule exits 0 and its built-in idempotence step re-runs converge against the still-running stub with zero tasks reporting changed, including the new `update_rust_server` job template task

@@ -1,7 +1,7 @@
 ---
 # Read-only check: never reports changed, so an up-to-date run reports zero
-# changed tasks (the `u` task below is the role's only mutating task and
-# keeps the shell module's default change reporting).
+# changed tasks (the role's mutating tasks — the `u` and `mu` tasks below —
+# keep the shell module's default change reporting).
 - name: Run rustserver check update
   ansible.builtin.shell: "{{ rust_server_bin }} cu"
   register: update_result
@@ -40,3 +40,13 @@
   when: rust_update_available
   ansible.builtin.debug:
     msg: "rc={{ server_updating.rc }} in {{ server_updating.delta }} - {{ server_updating.stdout_lines | select('search', 'Success! App') | list | join(' ') | default('no success line found', true) }}"
+
+# Mods update, gated on the same fact as the update task: it runs only when
+# `u` ran (fail-fast means a failed `u` aborts the play before it), so a
+# single run leaves installed mods current alongside the server. Sits after
+# the summary so a failing `mu` cannot hide the update summary the operator
+# has already seen; its failure fails the role via the shell module's
+# default behavior (no failed_when / changed_when overrides — design D1-D3).
+- name: Apply mods update when available
+  ansible.builtin.shell: "{{ rust_server_bin }} mu"
+  when: rust_update_available

@@ -27,9 +27,10 @@ themselves; its `MOLECULE_STUB_*` environment variables drive the
 additional matrix variants. `vm-contract` runs the `libvirt_vm` role's
 validation failure contracts against `localhost` with no API and no
 libvirt (every validation precedes the role's first libvirt call).
-`rust-update` runs the `rust_server` role's update contracts against
-`localhost` with no API and no real server (the `rustserver` CLI is
-replaced by a scenario-local stub).
+`rust-update` runs the `rust_server` role's update contracts — detection,
+conditional apply, summary, and the mods-update tail — against `localhost`
+with no API and no real server (the `rustserver` CLI is replaced by a
+scenario-local stub).
 
 Molecule is pinned at 26.11.0 and installed with
 `uv tool install --python 3.13 "molecule==26.11.0" --with "ansible-core==2.19.11"`

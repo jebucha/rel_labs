@@ -12,7 +12,7 @@
 #
 #   case=...       the scenario's case name. Selects the per-case
 #                  invocation log this stub appends to, so each role
-#                  run's cu/u calls stay isolated and verify.yml can
+#                  run's cu/u/mu calls stay isolated and verify.yml can
 #                  assert the recorded invocations per case.
 #   cu_mode=...    update-available | update-available-ansi | no-update
 #                  the `cu` output this stub emits. The output strings
@@ -23,6 +23,11 @@
 #                  whether the `u` output carries SteamCMD's
 #                  `Success! App` line — the role's summary task greps
 #                  for it, and its absence is the fallback case.
+#
+# The `mu` (mods-update) subcommand needs no control-file mode: the stub
+# records its invocation in the per-case log like every other subcommand
+# and emits a fixed output line — only the invocation is asserted
+# (design D4).
 #
 # The control file and the per-case logs live in the repo-local
 # .molecule/rust-update/ state directory, derived here from this
@@ -37,7 +42,7 @@ state_dir="$repo_root/.molecule/rust-update"
 control_file="$state_dir/control.conf"
 
 if [ $# -ne 1 ]; then
-    echo "usage: rustserver <cu|u>" >&2
+    echo "usage: rustserver <cu|u|mu>" >&2
     exit 2
 fi
 subcommand=$1
@@ -98,6 +103,11 @@ case "$subcommand" in
                 exit 1
                 ;;
         esac
+        ;;
+    mu)
+        # Fixed output, no control-file mode: only the invocation is
+        # asserted (design D4).
+        echo "Updating mods..."
         ;;
     *)
         echo "rustserver stub: unknown subcommand '$subcommand'" >&2
