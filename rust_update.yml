@@ -1,5 +1,12 @@
 ---
 - name: Check RustServer updates
   hosts: rust.jebucha.com
+  # Connect as the rustserver account, which owns (or at least can execute)
+  # /home/rustserver/rustserver. The ascender_machine_key credential's
+  # default username (john) cannot execute the CLI (rc 126 on the first
+  # live run, job 288); ansible_user overrides the credential's username
+  # without touching the credential the other job templates share.
+  vars:
+    ansible_user: rustserver
   roles:
     - rust_server
