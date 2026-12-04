@@ -8,11 +8,10 @@
     #  ansible.builtin.shell: |
     #    /usr/bin/curl -fsSL https://ollama.com/install.sh | sh
 
-    - name: Stop running container if it exists
-      containers.podman.podman_container:
-        name: open-webui
-        state: stopped
-
+    # No separate stop task: the collection's force_delete defaults to true,
+    # so "Remove old container" runs `podman rm --force`, which stops and
+    # removes a running container — and, unlike `state: stopped`, is
+    # idempotent when the container is missing (design D2, revised).
     - name: Remove old container if it exists
       containers.podman.podman_container:
         name: open-webui

@@ -6,8 +6,8 @@
 #   present    -> -001 (steady-state recreate: the full sequence, with the
 #                 start carrying the volume, restart policy, and network
 #                 mode)
-#   missing    -> -002 (container and image absent: the stop/remove
-#                 operations tolerate the not-found, and pull and start
+#   missing    -> -002 (container and image absent: the remove
+#                 operation tolerates the not-found, and pull and start
 #                 still run)
 #   fail-pull  -> -003 (the stub fails the pull: the play must fail at the
 #                 pull task and no container start may follow)
@@ -22,15 +22,28 @@
 # unrelated reason is captured as-is and then fails verify, instead of being
 # relabelled as the expected failure.
 #
-# The nested runs carry the real playbook unmodified — the deployable unit
-# is the thing under test. The only accommodations are the scenario's ones:
-# the alias inventory above (the webui group resolved to a local host),
-# ansible_become=false (the stubs need no root), and the stub env vars.
-# The stub collection goes first on ANSIBLE_COLLECTIONS_PATH here as an
-# absolute path (design D3: the scenario sets the path explicitly), so the
-# nested runs' shadowing of the real collection never depends on a CWD;
-# molecule.yml sets the same prepend (relative to the scenario directory,
-# which is molecule's CWD) for the scenario's own invocations.
+# The nested runs carry a byte-identical staged copy of the real playbook
+# (design D6) — the deployable unit is the thing under test, and the copy is
+# re-staged from the repo file on every converge, so the copy can never go
+# stale. The copy exists because of an ansible-playbook resolution rule:
+# "collections adjacent to the playbook" — <playbook_dir>/collections is
+# prepended AHEAD of ANSIBLE_COLLECTIONS_PATH and wins any namespace/name
+# conflict (ansible/cli/playbook.py, _collection_finder.set_playbook_paths).
+# Run in place, the repo playbook's adjacent directory is the repo root,
+# whose gitignored collections/ cache holds the real containers.podman
+# (installed from collections/requirements.yml) — it would silently beat the
+# stub and the nested runs would drive the real podman instead. Staged in the
+# scenario's gitignored .molecule state directory, the copy's adjacent path
+# has no collections/ at all, so the stub — first on ANSIBLE_COLLECTIONS_PATH
+# — resolves deterministically regardless of the repo's collection cache.
+# The only other accommodations are the scenario's: the alias inventory
+# above (the webui group resolved to a local host), ansible_become=false (the
+# stubs need no root), and the stub env vars. The stub collection goes first
+# on ANSIBLE_COLLECTIONS_PATH here as an absolute path (design D3: the
+# scenario sets the path explicitly), so the nested runs' shadowing of the
+# real collection never depends on a CWD; molecule.yml sets the same prepend
+# (relative to the scenario directory, which is molecule's CWD) for the
+# scenario's own invocations.
 - name: Converge — run the real playbook once per case against the stub
   hosts: localhost
   connection: local
@@ -39,9 +52,11 @@
     webui_update_state_dir: >-
       {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
     # The real playbook, unmodified, and the alias inventory for its webui
-    # group (files/webui_inventory.yml).
+    # group (files/webui_inventory.yml). The nested runs execute the staged
+    # byte-identical copy below, not this file in place (design D6).
     webui_update_playbook: >-
       {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/update_webui_podman.yml
+    webui_update_staged_playbook: "{{ webui_update_state_dir }}/update_webui_podman.yml"
     webui_update_inventory: "{{ playbook_dir }}/files/webui_inventory.yml"
     # The stub collection first, the repo's vendored collections after it.
     webui_update_collections_path: >-
@@ -52,6 +67,17 @@
         path: "{{ webui_update_state_dir }}"
         state: directory
         mode: "0755"
+
+    # Stage the byte-identical copy the nested runs execute (design D6):
+    # re-staged from the repo file on every converge, so it always matches
+    # the playbook under test, and its adjacent directory (the state dir)
+    # holds no collections/ to shadow the stub.
+    - name: Stage the playbook copy the nested runs execute
+      ansible.builtin.copy:
+        src: "{{ webui_update_playbook }}"
+        dest: "{{ webui_update_staged_playbook }}"
+        mode: "0644"
+        remote_src: true
 
     # The stubs append to their journals; a stale journal from a previous
     # run would mix into the captured sequence and corrupt the assertions.
@@ -75,7 +101,7 @@
           ansible.builtin.command:
             argv:
               - ansible-playbook
-              - "{{ webui_update_playbook }}"
+              - "{{ webui_update_staged_playbook }}"
               - "-i"
               - "{{ webui_update_inventory }}"
               - "-e"
@@ -118,7 +144,7 @@
           ansible.builtin.command:
             argv:
               - ansible-playbook
-              - "{{ webui_update_playbook }}"
+              - "{{ webui_update_staged_playbook }}"
               - "-i"
               - "{{ webui_update_inventory }}"
               - "-e"
@@ -126,8 +152,8 @@
           environment:
             ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
             WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-missing.jsonl"
-            # The stub's not-found semantics (design D2): the stop/absent
-            # operations report success without change, so the play must
+            # The stub's not-found semantics (design D2): the absent
+            # operation reports success without change, so the play must
             # complete through the pull and the start.
             WEBUI_STUB_ABSENT: "container,image"
           register: webui_missing_run
@@ -148,7 +174,7 @@
               # missing case: the nested run's outcome, the control env var
               # that marked both objects absent, and the stub's journal —
               # pull and start still executed despite the not-found
-              # stop/remove responses.
+              # remove response.
               case: missing
               rc: {{ webui_missing_run.rc }}
               # The control env var the case ran with (set literally in the
@@ -167,7 +193,7 @@
           ansible.builtin.command:
             argv:
               - ansible-playbook
-              - "{{ webui_update_playbook }}"
+              - "{{ webui_update_staged_playbook }}"
               - "-i"
               - "{{ webui_update_inventory }}"
               - "-e"
@@ -222,7 +248,7 @@
           ansible.builtin.command:
             argv:
               - ansible-playbook
-              - "{{ webui_update_playbook }}"
+              - "{{ webui_update_staged_playbook }}"
               - "-i"
               - "{{ webui_update_inventory }}"
               - "-e"

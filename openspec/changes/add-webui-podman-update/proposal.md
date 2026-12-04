@@ -19,9 +19,10 @@ start fails — the template can never signal a broken update.
   the playbook targets the dedicated single-host `webui` group and takes no
   variables.
 - Replace the play-level `ignore_errors: true` in `update_webui_podman.yml`
-  with targeted tolerance: stop/remove tasks tolerate a missing container
-  or image, while pull and container-start failures fail the play so the
-  job result is honest.
+  and drop the redundant stop task: the container/image remove tasks
+  tolerate missing objects (the collection's default force delete also
+  stops a running container), while pull and container-start failures fail
+  the play so the job result is honest.
 - Fix the `webui` group's host entry in `inventory/hosts.yml`:
   `beast.johnbuchanan.ne` is a typo of `beast.johnbuchanan.net` (the name
   used by the `rocky` and `vm_hosts` groups); the entry also gains the same

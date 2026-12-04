@@ -43,15 +43,34 @@ a survey (VM-template precedent) both have nothing to do. Alternatives
 considered and rejected: limit prompt — meaningless with a one-host
 group; survey for a "refresh Ollama too" toggle — no such task exists.
 
-### D2. Error handling: drop `ignore_errors` outright, no `failed_when`
+### D2. Error handling: drop `ignore_errors`, drop the stop task (revised after first live launch)
 
-`containers.podman`'s `podman_container` with `state: stopped`/`absent`
-and `podman_image` with `state: absent` are idempotent on
-not-present objects: they report success without change, they do not
-error. So the blanket `ignore_errors` (and any per-task `failed_when`
-band-aid) can simply be removed; the honest-failure scenarios in
-`specs/webui-podman-update/spec.md` then hold with no extra syntax. The
-webui-update stub models exactly this not-found semantics.
+The original D2 removed the play-level `ignore_errors` on the
+assumption that `containers.podman`'s `state: stopped`/`absent` and
+`podman_image`'s `state: absent` are idempotent on not-present objects.
+That assumption was wrong for `state: stopped`: in the real collection
+(1.21.2, `podman_container_lib.py`'s `make_stopped`), a missing
+container with no `image` parameter fails with "Cannot create container
+when image is not specified!" — the playbook's first task ("Stop running
+container if it exists") failed on the first live launch against the lab
+host, which had no `open-webui` container. The webui-update stub modeled
+the *assumed* semantics, so the scenario stayed green; the Risks note
+below anticipated exactly this failure mode.
+
+The fix removes the stop task outright rather than patching it:
+
+- `state: absent` is genuinely idempotent on a missing container
+  (`make_absent` reports no change), so the remove task needs no
+  tolerance syntax.
+- The collection's `force_delete` defaults to `true`, so the remove task
+  runs `podman rm --force` — which already stops and removes a *running*
+  container. The stop task was redundant in every case.
+
+The sequence becomes: container remove → image remove → image pull →
+container start. No `ignore_errors`, no `failed_when`; the honest-failure
+scenarios in `specs/webui-podman-update/spec.md` still hold. The
+webui-update stub drops the `stopped` state so it models only what the
+playbook calls.
 
 ### D3. Local verification: scenario-local stub collection shadowing containers.podman
 
@@ -100,17 +119,53 @@ pull. (The spec pins behavior — "pull the latest image" — not module
 parameters, so the spec text is unchanged.) The webui-update stub journals a
 `podman_image` `state: present` call as the `pull` operation.
 
+### D6. Staged playbook copy for the nested runs (found while verifying the D2 fix)
+
+`ansible-playbook` prepends "collections adjacent to the playbook" —
+`<playbook_dir>/collections` — to the collection search order, ahead of
+`ANSIBLE_COLLECTIONS_PATH`, first path winning namespace/name conflicts
+(`ansible/cli/playbook.py` sets `AnsibleCollectionConfig.playbook_paths`;
+`_collection_finder.set_playbook_paths` appends `/collections`). Run in
+place, the repo playbook's adjacent directory is the repo root, whose
+gitignored `collections/` cache — installed from `collections/requirements.yml`
+— contains the real `containers.podman` 1.21.2. It silently beat the
+scenario's stub: the nested runs drove the real podman instead of the stubs,
+no journal was written, and the present-case capture failed with "journal
+not found" — while each such run actually deleted and recreated the
+open-webui container on whatever workstation ran the tests. The defect was
+latent from the day the change landed: the scenario passed only while the
+workstation's `collections/` cache did not yet contain `containers.podman`;
+installing it per the requirements file re-armed the conflict. (Ad-hoc
+`ansible -m` probes are unaffected — they have no playbook basedir — which
+is what made the shadow miss so confusing to pin down.)
+
+The fix: converge stages a byte-identical copy of the playbook into the
+scenario's gitignored `.molecule` state directory, and the nested runs
+execute that copy. The copy's adjacent directory holds no `collections/`,
+so the stub — first on `ANSIBLE_COLLECTIONS_PATH` — resolves
+deterministically regardless of the repo's collection-cache state. The copy
+is re-staged from the repo file on every converge, so it can never go
+stale; the "runs the real playbook" property holds at the byte level. The
+lab's invocation path (AWX running the repo file directly) is unaffected —
+there the adjacent rule finding the real collection is the intended
+behavior.
+
 ## Risks / Trade-offs
 
-- The no-`failed_when` decision assumes the collection keeps reporting
-  idempotent success for not-present containers/images → the
-  webui-update stub pins that contract (T-002); if a future collection
-  version errors instead, the scenario fails loudly and a targeted
-  `failed_when` is the fix.
-- Stub shadowing depends on collection-path ordering → the scenario sets
-  the path explicitly and verify asserts the journal exists, so a shadow
-  miss surfaces as an obvious journal-missing failure rather than a
-  silent pass.
+## Risks / Trade-offs
+
+- The first live launch falsified the original not-found-idempotence
+  assumption for `state: stopped` (see D2's revision); the fix removed the
+  stop task instead of adding a `failed_when`. The remaining assumption —
+  that `state: absent` and `podman_image` report idempotent success for
+  not-present containers/images — is still pinned by the webui-update stub
+  (T-002); if a future collection version errors instead, the scenario
+  fails loudly and a targeted `failed_when` is the fix.
+- Stub shadowing cannot rely on collection-path ordering alone —
+  ansible-playbook prepends `<playbook_dir>/collections` ahead of
+  `ANSIBLE_COLLECTIONS_PATH` (design D6) — so the scenario stages the
+  playbook and verify asserts the journal exists; a shadow miss surfaces as
+  an obvious journal-missing failure rather than a silent pass.
 - The playbook now failing on pull/start errors is a behavior change for
   anyone scripted around its always-green result → the lab has no such
   automation yet; first live launch confirms on the real host.

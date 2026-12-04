@@ -19,16 +19,19 @@
 #   WEBUI_STUB_JOURNAL     journal file path (required).
 #   WEBUI_STUB_ABSENT      comma-separated object kinds that do not exist
 #                          ("container", "image"). When "container" is
-#                          listed, the stop/absent operations report success
+#                          listed, the absent operation reports success
 #                          without change — the real collection's not-found
 #                          semantics the playbook relies on (design D2,
 #                          T-WEBUI-PODMAN-UPDATE-002).
 #   WEBUI_STUB_FAIL_START  when set, the start operation fails — the
 #                          honest-failure contract (T-WEBUI-PODMAN-UPDATE-004).
 #
-# The journal operation derives from the module's state: stopped to stop,
-# absent to absent, started to start. States update_webui_podman.yml does not
-# use are rejected by the argument spec rather than silently mis-modelled.
+# The journal operation derives from the module's state: absent to absent,
+# started to start. States update_webui_podman.yml does not use are rejected
+# by the argument spec rather than silently mis-modelled. (The playbook's
+# former `state: stopped` task was removed per design D2's revision: the
+# real collection fails it on a missing container without an image, and the
+# remove task's default force delete covers the running case.)
 
 import json
 import os
@@ -40,7 +43,6 @@ from ansible.module_utils.basic import AnsibleModule
 # real module's default, started); anything else fails at argument
 # validation.
 STATE_OPERATIONS = {
-    "stopped": "stop",
     "absent": "absent",
     "started": "start",
 }
@@ -94,8 +96,8 @@ def main():
         )
 
     # Not-found semantics (design D2): when the control env var marks the
-    # container absent, the stop/absent operations report success without
-    # change, the way the real collection does for a not-present object.
+    # container absent, the absent operation reports success without change,
+    # the way the real collection does for a not-present object.
     # A start against the absent container proceeds — the missing case ends
     # with a freshly created, started container (T-WEBUI-PODMAN-UPDATE-002).
     absent_kinds = {
@@ -103,7 +105,7 @@ def main():
         for kind in os.environ.get("WEBUI_STUB_ABSENT", "").split(",")
         if kind.strip()
     }
-    if "container" in absent_kinds and operation in ("stop", "absent"):
+    if "container" in absent_kinds and operation == "absent":
         module.exit_json(
             changed=False,
             name=params["name"],

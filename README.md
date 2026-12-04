@@ -32,8 +32,9 @@ them when available.
   updates the installed mods with the CLI's `mu` subcommand).
 - `update_webui_podman.yml` — the `update_webui_podman` job template's
   target: recreates the Open-WebUI podman container on the `webui` group's
-  host — stops and removes the old container and image, pulls the latest
-  image, and starts a fresh container.
+  host — removes the old container (force-deleted, which also stops a
+  running one) and image, pulls the latest image, and starts a fresh
+  container.
 - `roles/` — `libvirt_vm` (input validation, thin-overlay creation from the
   template, cloud-init users, autostart, IP discovery, destruction),
   `rust_server` (Rust server update detection, conditional apply, and the
