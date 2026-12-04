@@ -19,8 +19,9 @@
 #   T-ASCENDER-CONTROL-PLANE-OBJECTS-003 — deploy_prometheus_server job template's full fields
 #   T-ASCENDER-CONTROL-PLANE-OBJECTS-004 — create_rocky10_vm job template (playbook target, credentials, survey)
 #   T-ASCENDER-CONTROL-PLANE-OBJECTS-005 — update_rust_server job template's full fields
-# T-ASCENDER-INVENTORY-BOOTSTRAP-007, T-ASCENDER-CONTROL-PLANE-OBJECTS-002
-# and -006 ride the built-in idempotence step configured in
+#   T-ASCENDER-CONTROL-PLANE-OBJECTS-007 — update_webui_podman job template's full fields
+# T-ASCENDER-INVENTORY-BOOTSTRAP-007, T-ASCENDER-CONTROL-PLANE-OBJECTS-002,
+# -006 and -008 ride the built-in idempotence step configured in
 # molecule/default/molecule.yml (a re-run that reports any changed task
 # fails the step); T-ASCENDER-INVENTORY-BOOTSTRAP-005 lives in
 # molecule/exhaust/verify.yml.
@@ -45,6 +46,7 @@
     job_template_name: "deploy_prometheus_server"
     vm_job_template_name: "create_rocky10_vm"
     rust_job_template_name: "update_rust_server"
+    webui_job_template_name: "update_webui_podman"
     credential_type_name: "ssh_keys"
     # The expected extra-vars injector templates, with the '{{' escaping
     # custom_credentials.yml uses so the literal '{{ ... }}' survives
@@ -243,6 +245,30 @@
         rust_credential_names: >-
           {{ rust_creds.json.results | map(attribute='name') | sort }}
 
+    - name: Fetch the update_webui_podman job template
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/?name={{ webui_job_template_name | urlencode }}&organization={{ org_id }}"
+        method: GET
+      register: webui_job_templates
+
+    - name: Set the WebUI job template fact
+      ansible.builtin.set_fact:
+        webui_template: >-
+          {{ webui_job_templates.json.results
+             | selectattr('name', 'equalto', webui_job_template_name)
+             | first | default({}) }}
+
+    - name: Fetch the WebUI template's credentials
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/{{ webui_template.id | default('') }}/credentials/"
+        method: GET
+      register: webui_creds
+
+    - name: Set the WebUI credential names fact
+      ansible.builtin.set_fact:
+        webui_credential_names: >-
+          {{ webui_creds.json.results | map(attribute='name') | sort }}
+
     - name: Assert the bootstrapped state
       ansible.builtin.assert:
         that:
@@ -339,6 +365,16 @@
           - rust_credential_names == ['ascender_machine_key']
           - rust_template.allow_simultaneous == false
           - rust_template.ask_job_type_on_launch == true
+          # T-ASCENDER-CONTROL-PLANE-OBJECTS-007: the WebUI podman update job template's full fields.
+          - webui_template.name == webui_job_template_name
+          - webui_template.job_type == 'run'
+          - webui_template.organization | string == org_id
+          - webui_template.project | string == project.id | string
+          - webui_template.inventory | string == inventory.id | string
+          - webui_template.playbook == 'update_webui_podman.yml'
+          - webui_credential_names == ['ascender_machine_key']
+          - webui_template.allow_simultaneous == false
+          - webui_template.ask_job_type_on_launch == true
         fail_msg: >-
           Bootstrapped state is wrong: org_id={{ org_id }}
           inventory={{ inventory }} source={{ source }}
@@ -349,3 +385,4 @@
           vm_template={{ vm_template }} vm_credential_names={{ vm_credential_names }}
           vm_survey={{ vm_survey }}
           rust_template={{ rust_template }} rust_credential_names={{ rust_credential_names }}
+          webui_template={{ webui_template }} webui_credential_names={{ webui_credential_names }}

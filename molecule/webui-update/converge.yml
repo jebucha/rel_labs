@@ -1,0 +1,264 @@
+---
+# Captures update_webui_podman.yml's contracts (spec
+# T-WEBUI-PODMAN-UPDATE-001 through -004) by running the real playbook once
+# per case against the scenario-local stub containers.podman collection
+# (design D3). Four cases:
+#   present    -> -001 (steady-state recreate: the full sequence, with the
+#                 start carrying the volume, restart policy, and network
+#                 mode)
+#   missing    -> -002 (container and image absent: the stop/remove
+#                 operations tolerate the not-found, and pull and start
+#                 still run)
+#   fail-pull  -> -003 (the stub fails the pull: the play must fail at the
+#                 pull task and no container start may follow)
+#   fail-start -> -004 (the stub fails the start: the play must fail at the
+#                 start task)
+#
+# Each case's playbook run happens in a nested ansible-playbook so converge
+# can pass the per-case control env vars the stubs read (design D3) and
+# capture the run's outcome. The two failure cases expect failure and
+# capture it with block/rescue (the exhaust/vm-contract pattern) so
+# `molecule test` exits 0 and verify.yml can assert on it; a failure for an
+# unrelated reason is captured as-is and then fails verify, instead of being
+# relabelled as the expected failure.
+#
+# The nested runs carry the real playbook unmodified — the deployable unit
+# is the thing under test. The only accommodations are the scenario's ones:
+# the alias inventory above (the webui group resolved to a local host),
+# ansible_become=false (the stubs need no root), and the stub env vars.
+# The stub collection goes first on ANSIBLE_COLLECTIONS_PATH here as an
+# absolute path (design D3: the scenario sets the path explicitly), so the
+# nested runs' shadowing of the real collection never depends on a CWD;
+# molecule.yml sets the same prepend (relative to the scenario directory,
+# which is molecule's CWD) for the scenario's own invocations.
+- name: Converge — run the real playbook once per case against the stub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    webui_update_state_dir: >-
+      {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
+    # The real playbook, unmodified, and the alias inventory for its webui
+    # group (files/webui_inventory.yml).
+    webui_update_playbook: >-
+      {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/update_webui_podman.yml
+    webui_update_inventory: "{{ playbook_dir }}/files/webui_inventory.yml"
+    # The stub collection first, the repo's vendored collections after it.
+    webui_update_collections_path: >-
+      {{ playbook_dir }}/collections:{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/collections
+  tasks:
+    - name: Create the repo-local state directory
+      ansible.builtin.file:
+        path: "{{ webui_update_state_dir }}"
+        state: directory
+        mode: "0755"
+
+    # The stubs append to their journals; a stale journal from a previous
+    # run would mix into the captured sequence and corrupt the assertions.
+    - name: Remove captures from a previous run
+      ansible.builtin.file:
+        path: "{{ webui_update_state_dir }}/{{ item }}"
+        state: absent
+      loop:
+        - case-present.yml
+        - case-missing.yml
+        - case-fail-pull.yml
+        - case-fail-start.yml
+        - journal-present.jsonl
+        - journal-missing.jsonl
+        - journal-fail-pull.jsonl
+        - journal-fail-start.jsonl
+
+    - name: Case present — the steady-state recreate (T-WEBUI-PODMAN-UPDATE-001)
+      block:
+        - name: Run the real playbook with the container and image present
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - "{{ webui_update_playbook }}"
+              - "-i"
+              - "{{ webui_update_inventory }}"
+              - "-e"
+              - "ansible_become=false"
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
+            WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-present.jsonl"
+          register: webui_present_run
+
+        - name: Fail loudly if the present case did not complete
+          ansible.builtin.assert:
+            that:
+              - webui_present_run.rc == 0
+            fail_msg: >-
+              the present case failed (rc={{ webui_present_run.rc }}):
+              {{ webui_present_run.stdout | default('') }}
+              {{ webui_present_run.stderr | default('') }}
+
+        # The journal lookup fails the record step when the stub never ran
+        # (a shadow miss leaves no journal) — the design D3 risk's loud
+        # failure, here at capture time.
+        - name: Record the present case's captures
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/webui-update/converge.yml for the
+              # present case: the nested run's outcome and the stub's
+              # journal of the calls it received.
+              case: present
+              rc: {{ webui_present_run.rc }}
+              journal:
+              {% for line in lookup('ansible.builtin.file', webui_update_state_dir ~ '/journal-present.jsonl').splitlines() %}
+                - {{ line }}
+              {% endfor %}
+            dest: "{{ webui_update_state_dir }}/case-present.yml"
+            mode: "0644"
+
+    - name: Case missing — the missing container and image are tolerated (T-WEBUI-PODMAN-UPDATE-002)
+      block:
+        - name: Run the real playbook with the stub told both objects are absent
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - "{{ webui_update_playbook }}"
+              - "-i"
+              - "{{ webui_update_inventory }}"
+              - "-e"
+              - "ansible_become=false"
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
+            WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-missing.jsonl"
+            # The stub's not-found semantics (design D2): the stop/absent
+            # operations report success without change, so the play must
+            # complete through the pull and the start.
+            WEBUI_STUB_ABSENT: "container,image"
+          register: webui_missing_run
+
+        - name: Fail loudly if the missing case did not complete
+          ansible.builtin.assert:
+            that:
+              - webui_missing_run.rc == 0
+            fail_msg: >-
+              the missing case failed (rc={{ webui_missing_run.rc }}):
+              {{ webui_missing_run.stdout | default('') }}
+              {{ webui_missing_run.stderr | default('') }}
+
+        - name: Record the missing case's captures
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/webui-update/converge.yml for the
+              # missing case: the nested run's outcome, the control env var
+              # that marked both objects absent, and the stub's journal —
+              # pull and start still executed despite the not-found
+              # stop/remove responses.
+              case: missing
+              rc: {{ webui_missing_run.rc }}
+              # The control env var the case ran with (set literally in the
+              # run task above): the stub treated both objects as absent.
+              stub_absent: container,image
+              journal:
+              {% for line in lookup('ansible.builtin.file', webui_update_state_dir ~ '/journal-missing.jsonl').splitlines() %}
+                - {{ line }}
+              {% endfor %}
+            dest: "{{ webui_update_state_dir }}/case-missing.yml"
+            mode: "0644"
+
+    - name: Case fail-pull — the image pull failure fails the play (T-WEBUI-PODMAN-UPDATE-003)
+      block:
+        - name: Run the real playbook with the stub told to fail the image pull
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - "{{ webui_update_playbook }}"
+              - "-i"
+              - "{{ webui_update_inventory }}"
+              - "-e"
+              - "ansible_become=false"
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
+            WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-fail-pull.jsonl"
+            # The injected failure (design D3): the play must fail at the
+            # pull task — no ignore_errors to swallow it (design D2).
+            WEBUI_STUB_FAIL_PULL: "1"
+          register: webui_fail_pull_run
+      rescue:
+        # The nested run's failed task is identified from the run's own
+        # output, not from ansible_failed_task: the outer play's failing
+        # task is the command task itself, so the magic variable would name
+        # the wrapper, never the playbook task under test. Both streams are
+        # recorded: the TASK lines go to stdout, but molecule's generated
+        # ansible.cfg sets display_failed_stderr = True (inherited by the
+        # nested run via ANSIBLE_CONFIG), so the failed task's detail — the
+        # stub's injected failure message — goes to stderr. An unrelated
+        # failure here is captured as-is and then fails verify, instead of
+        # being relabelled as the expected pull failure. The stub journals
+        # the pull before failing it, so the journal shows the failed pull
+        # and — by its absence — no start.
+        - name: Record the fail-pull case's captures
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/webui-update/converge.yml for the
+              # fail-pull case: the nested run failed (expected, by design)
+              # and the stub's journal of the calls it received.
+              case: fail-pull
+              rc: {{ webui_fail_pull_run.rc }}
+              # The control env var the case ran with (set literally in the
+              # run task above): the stub was told to fail the pull.
+              stub_fail_pull: "1"
+              # The nested run's output: stdout carries the TASK lines,
+              # stderr carries the failed task's detail (display_failed_stderr).
+              # verify asserts the run reached the pull task, reported the
+              # stub's injected failure there, and never reached the start task.
+              stdout: {{ webui_fail_pull_run.stdout | to_json }}
+              stderr: {{ webui_fail_pull_run.stderr | to_json }}
+              journal:
+              {% for line in lookup('ansible.builtin.file', webui_update_state_dir ~ '/journal-fail-pull.jsonl').splitlines() %}
+                - {{ line }}
+              {% endfor %}
+            dest: "{{ webui_update_state_dir }}/case-fail-pull.yml"
+            mode: "0644"
+
+    - name: Case fail-start — the container start failure fails the play (T-WEBUI-PODMAN-UPDATE-004)
+      block:
+        - name: Run the real playbook with the stub told to fail the container start
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - "{{ webui_update_playbook }}"
+              - "-i"
+              - "{{ webui_update_inventory }}"
+              - "-e"
+              - "ansible_become=false"
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
+            WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-fail-start.jsonl"
+            # The injected failure (design D3): the play must fail at the
+            # start task — no ignore_errors to swallow it (design D2).
+            WEBUI_STUB_FAIL_START: "1"
+          register: webui_fail_start_run
+      rescue:
+        # Same split as the fail-pull case: TASK lines on stdout, the
+        # failed task's detail (the stub's injected failure message) on
+        # stderr under display_failed_stderr.
+        - name: Record the fail-start case's captures
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/webui-update/converge.yml for the
+              # fail-start case: the nested run failed (expected, by design)
+              # and the stub's journal — the failed start is the last
+              # operation journaled.
+              case: fail-start
+              rc: {{ webui_fail_start_run.rc }}
+              # The control env var the case ran with (set literally in the
+              # run task above): the stub was told to fail the start.
+              stub_fail_start: "1"
+              # The nested run's output: stdout carries the TASK lines,
+              # stderr carries the failed task's detail (display_failed_stderr).
+              # verify asserts the run reached the start task and reported
+              # the stub's injected failure there.
+              stdout: {{ webui_fail_start_run.stdout | to_json }}
+              stderr: {{ webui_fail_start_run.stderr | to_json }}
+              journal:
+              {% for line in lookup('ansible.builtin.file', webui_update_state_dir ~ '/journal-fail-start.jsonl').splitlines() %}
+                - {{ line }}
+              {% endfor %}
+            dest: "{{ webui_update_state_dir }}/case-fail-start.yml"
+            mode: "0644"

@@ -7,17 +7,19 @@ Guidance for AI coding agents working in this repository.
 This section covers the Molecule scenarios under `molecule/`: the
 root-level Ascender control-plane playbooks (`ascender_as_code.yml`,
 `build_inventory.yml`), the `libvirt_vm` role (the `create_rocky10_vm`
-job template's target), and the `rust_server` role (the
-`update_rust_server` job template's target). The other sections in this
+job template's target), the `rust_server` role (the `update_rust_server`
+job template's target), and the `update_webui_podman.yml` playbook (the
+`update_webui_podman` job template's target). The other sections in this
 file describe a different stack.
 
-Four scenarios run entirely locally:
+Five scenarios run entirely locally:
 
 ```sh
 molecule test -s default      # stub-backed — bootstrap, idempotence re-run, control-plane contract (~1 min)
 molecule test -s exhaust      # stub-backed — never-visible source, exact failure contract (~2 min)
 molecule test -s vm-contract  # stub-less — the role's input-validation contracts, seconds
 molecule test -s rust-update  # stub-less — the role's update contracts vs a stubbed rustserver CLI, seconds
+molecule test -s webui-update # stub-less — the webui playbook's recreate + honest-failure contracts vs a stubbed containers.podman collection, seconds
 ```
 
 (Plain `molecule test` runs only the `default` scenario — Molecule's
@@ -30,7 +32,10 @@ libvirt (every validation precedes the role's first libvirt call).
 `rust-update` runs the `rust_server` role's update contracts — detection,
 conditional apply, summary, and the mods-update tail — against `localhost`
 with no API and no real server (the `rustserver` CLI is replaced by a
-scenario-local stub).
+scenario-local stub). `webui-update` runs the `update_webui_podman.yml`
+playbook's recreate sequence and honest-failure contracts against
+`localhost` with no API, no podman, and no real host (the
+`containers.podman` collection is replaced by a scenario-local stub).
 
 Molecule is pinned at 26.11.0 and installed with
 `uv tool install --python 3.13 "molecule==26.11.0" --with "ansible-core==2.19.11"`

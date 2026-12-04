@@ -1,0 +1,145 @@
+---
+# Asserts update_webui_podman.yml's contracts against the captures
+# converge.yml recorded (spec T-WEBUI-PODMAN-UPDATE-001 through -004). The
+# journal entries are the stub's record of every podman call the play made,
+# in order (design D3); the failure cases also carry the nested run's stdout
+# and stderr, which is where the failed task is identified — the outer play
+# sees only the command task's return code, so verify asserts on the nested
+# run's own TASK lines (stdout) and the stub's injected failure message
+# (stderr: molecule's generated ansible.cfg sets display_failed_stderr =
+# True, so the nested run's failed-task detail lands on stderr). The exhaust
+# pattern's spirit: a failure for an unrelated reason is captured as-is and
+# then fails these assertions, instead of being relabelled as the expected
+# failure.
+#
+# Test Requirement IDs satisfied by this file (the spec's `File` fields
+# point here):
+#   T-WEBUI-PODMAN-UPDATE-001 — the steady-state recreate runs the full
+#                               sequence (container stop, container remove,
+#                               image remove, image pull, container start)
+#                               with the start carrying the volume, restart
+#                               policy, and network mode
+#   T-WEBUI-PODMAN-UPDATE-002 — the missing container and image are
+#                               tolerated: the play succeeds and pull and
+#                               start still run
+#   T-WEBUI-PODMAN-UPDATE-003 — the image pull failure fails the play at
+#                               the pull task, with no container start
+#                               after the failed pull
+#   T-WEBUI-PODMAN-UPDATE-004 — the container start failure fails the play
+#                               at the start task
+
+- name: Verify the webui update contracts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    webui_update_state_dir: >-
+      {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
+  tasks:
+    - name: Read the case captures
+      ansible.builtin.slurp:
+        src: "{{ webui_update_state_dir }}/case-{{ item }}.yml"
+      register: webui_case_raw
+      loop:
+        - present
+        - missing
+        - fail-pull
+        - fail-start
+
+    - name: Set the case facts
+      ansible.builtin.set_fact:
+        "webui_case_{{ item.item | replace('-', '_') }}": "{{ item.content | b64decode | from_yaml }}"
+      loop: "{{ webui_case_raw.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # The start operation's journal entry — the sequence's last call — so
+    # its volume, restart policy, and network mode can be asserted
+    # structurally.
+    - name: Set the start-operation fact
+      ansible.builtin.set_fact:
+        webui_start: "{{ webui_case_present.journal | selectattr('operation', 'equalto', 'start') | first }}"
+
+    - name: Assert the steady-state recreate sequence (T-WEBUI-PODMAN-UPDATE-001)
+      ansible.builtin.assert:
+        that:
+          - webui_case_present.rc == 0
+          # The full sequence, in order: container stop, container remove,
+          # image remove, image pull, container start.
+          - webui_case_present.journal | map(attribute='module') | list ==
+            ['podman_container', 'podman_container', 'podman_image', 'podman_image', 'podman_container']
+          - webui_case_present.journal | map(attribute='operation') | list ==
+            ['stop', 'absent', 'absent', 'pull', 'start']
+          # The start runs the expected image under the expected name,
+          # carrying the named volume, the restart policy, and the host
+          # network mode.
+          - webui_start.args.name == 'open-webui'
+          - webui_start.args.image == 'ghcr.io/open-webui/open-webui'
+          - "'open-webui:/app/backend/data' in webui_start.args.volumes"
+          - webui_start.args.restart_policy == 'always'
+          - webui_start.args.network_mode == 'host'
+        fail_msg: >-
+          present case: {{ webui_case_present }}
+
+    - name: Assert the missing container/image case (T-WEBUI-PODMAN-UPDATE-002)
+      ansible.builtin.assert:
+        that:
+          # The case ran with the stub told both objects are absent, and the
+          # play still completed — the not-found stop/remove responses did
+          # not fail the run (design D2).
+          - webui_case_missing.stub_absent == 'container,image'
+          - webui_case_missing.rc == 0
+          # The full sequence still ran: pull and start executed despite
+          # the not-found stop/remove.
+          - webui_case_missing.journal | map(attribute='module') | list ==
+            ['podman_container', 'podman_container', 'podman_image', 'podman_image', 'podman_container']
+          - webui_case_missing.journal | map(attribute='operation') | list ==
+            ['stop', 'absent', 'absent', 'pull', 'start']
+        fail_msg: >-
+          missing case: {{ webui_case_missing }}
+
+    - name: Assert the pull-failure contract (T-WEBUI-PODMAN-UPDATE-003)
+      ansible.builtin.assert:
+        that:
+          # The case ran with the stub told to fail the pull, and the play
+          # failed (rc != 0).
+          - webui_case_fail_pull.stub_fail_pull == '1'
+          - webui_case_fail_pull.rc != 0
+          # It failed at the pull task: the run reached the pull task (its
+          # TASK line is on stdout), reported the stub's injected failure
+          # there (on stderr under display_failed_stderr, so checked across
+          # both streams), and the start task never ran — its TASK line is
+          # absent from the run's output.
+          - "'TASK [Pull latest image from podman registry]' in webui_case_fail_pull.stdout"
+          - "'injected failure for the image pull operation' in (webui_case_fail_pull.stdout ~ webui_case_fail_pull.stderr)"
+          - "'TASK [Run new container from the latest image]' not in webui_case_fail_pull.stdout"
+          # The journal agrees: the failed pull is the last operation.
+          - webui_case_fail_pull.journal | map(attribute='operation') | list ==
+            ['stop', 'absent', 'absent', 'pull']
+        fail_msg: >-
+          fail-pull case: rc={{ webui_case_fail_pull.rc }}
+          journal={{ webui_case_fail_pull.journal }}
+          stdout={{ webui_case_fail_pull.stdout }}
+          stderr={{ webui_case_fail_pull.stderr }}
+
+    - name: Assert the start-failure contract (T-WEBUI-PODMAN-UPDATE-004)
+      ansible.builtin.assert:
+        that:
+          # The case ran with the stub told to fail the start, and the play
+          # failed (rc != 0).
+          - webui_case_fail_start.stub_fail_start == '1'
+          - webui_case_fail_start.rc != 0
+          # It failed at the start task: the run reached the start task (its
+          # TASK line is on stdout) and reported the stub's injected failure
+          # there (on stderr under display_failed_stderr, so checked across
+          # both streams).
+          - "'TASK [Run new container from the latest image]' in webui_case_fail_start.stdout"
+          - "'injected failure for the container start operation' in (webui_case_fail_start.stdout ~ webui_case_fail_start.stderr)"
+          # The journal agrees: the failed start is the last operation.
+          - webui_case_fail_start.journal | map(attribute='operation') | list ==
+            ['stop', 'absent', 'absent', 'pull', 'start']
+        fail_msg: >-
+          fail-start case: rc={{ webui_case_fail_start.rc }}
+          journal={{ webui_case_fail_start.journal }}
+          stdout={{ webui_case_fail_start.stdout }}
+          stderr={{ webui_case_fail_start.stderr }}

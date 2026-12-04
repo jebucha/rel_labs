@@ -1,0 +1,62 @@
+# Proposal
+
+## Why
+
+The lab updates the open-webui container on the `webui` host by hand-running
+`update_webui_podman.yml`; there is no Ascender job template for it, so the
+update is invisible to the launch history and not repeatable from the
+control plane. The playbook also declares play-level `ignore_errors: true`,
+which makes every launch report success even when the pull or the container
+start fails — the template can never signal a broken update.
+
+## What Changes
+
+- Add an `update_webui_podman` job template to `ascender_as_code.yml`:
+  job type `run`, organization `20031`, project `rel_labs`, inventory
+  `20031 Inventory`, playbook `update_webui_podman.yml`, single credential
+  `ascender_machine_key`, `allow_simultaneous: false`,
+  `ask_job_type_on_launch: true`. No survey, no credential/limit prompts —
+  the playbook targets the dedicated single-host `webui` group and takes no
+  variables.
+- Replace the play-level `ignore_errors: true` in `update_webui_podman.yml`
+  with targeted tolerance: stop/remove tasks tolerate a missing container
+  or image, while pull and container-start failures fail the play so the
+  job result is honest.
+- Fix the `webui` group's host entry in `inventory/hosts.yml`:
+  `beast.johnbuchanan.ne` is a typo of `beast.johnbuchanan.net` (the name
+  used by the `rocky` and `vm_hosts` groups); the entry also gains the same
+  `ansible_host` the `rocky` group gives that host. The inventory source's
+  content hash re-opens the SCM sync automatically, so no bootstrap change
+  is needed.
+- Extend `molecule/default/verify.yml` with the new template's stub-backed
+  assertions, and add a `webui-update` Molecule scenario exercising the
+  playbook's recreate sequence and honest-failure contract against
+  scenario-local stubs.
+- Update `README.md`'s template and playbook lists.
+
+## Capabilities
+
+### New Capabilities
+
+- `webui-podman-update`: how `update_webui_podman.yml` recreates the
+  `open-webui` container from the latest image on the `webui` group — the
+  task sequence, the tolerated not-found cases, and which failures must
+  fail the play.
+
+### Modified Capabilities
+
+- `ascender-control-plane-objects`: new requirement for the
+  `update_webui_podman` job template and its stub-backed verification
+  (fresh-run and idempotence scenarios).
+
+## Impact
+
+- `ascender_as_code.yml` — fourth job template task.
+- `update_webui_podman.yml` — error-handling rework (behavior of launches
+  changes: failures now report as failures).
+- `inventory/hosts.yml` — host rename; content-hash triggers inventory
+  source re-sync on next run.
+- `molecule/default/verify.yml` — new assertion block; idempotence step now
+  covers four templates.
+- New `molecule/webui-update/` scenario.
+- `README.md` — documentation lists.

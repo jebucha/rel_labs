@@ -1,0 +1,6 @@
+---
+# Minimal runtime metadata for the webui-update scenario's stub collection
+# (design D3). The stub modules need no action groups or plugin routing —
+# this file exists so the collection layout matches what ansible-core's
+# path-based collection scan expects from a well-formed collection.
+requires_ansible: ">=2.19"

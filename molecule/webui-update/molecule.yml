@@ -1,0 +1,49 @@
+---
+# webui-update scenario (spec T-WEBUI-PODMAN-UPDATE-001 through -004): the
+# real update_webui_podman.yml's recreate sequence and honest-failure
+# contract, run against the scenario-local stub containers.podman collection
+# (collections/) instead of the real one — no podman, no target host, no
+# stub API. The stubs journal every call and read WEBUI_STUB_* control env
+# vars (design D3); converge.yml captures each case's journal and outcome
+# into per-case state files under the repo-local .molecule/ state directory
+# (the rust-update capture pattern), and the two failure contracts use the
+# exhaust scenario's expectation-of-failure pattern so `molecule test`
+# exits 0 and verify.yml can assert on the captures.
+driver:
+  name: default
+  options:
+    managed: false
+    ansible_connection_options:
+      ansible_connection: local
+ansible:
+  env:
+    # The stub collection goes first on ANSIBLE_COLLECTIONS_PATH so its
+    # containers.podman FQCNs shadow the real collection for every ansible
+    # invocation this scenario makes — molecule's own runs and the nested
+    # ansible-playbook runs converge.yml spawns, which inherit this env.
+    # Relative paths resolve against the scenario directory, which is
+    # molecule's CWD when it invokes ansible-playbook (molecule runs the
+    # playbooks with cwd = the scenario path); the repo's vendored
+    # collections follow so anything else still resolves. The singular env
+    # var is honored by ansible-core 2.19.11 and takes precedence over the
+    # cfg's collections_path (the audit's FS-1 note). converge.yml sets the
+    # same prepend as an absolute path for the nested runs, so their
+    # shadowing never depends on a CWD.
+    ANSIBLE_COLLECTIONS_PATH: "collections:../../collections"
+  cfg:
+    defaults:
+      # Molecule writes this cfg into the scenario's ephemeral directory and
+      # sets ANSIBLE_CONFIG to it. Kept to mirror the sibling scenarios;
+      # the env var above is what actually resolves the stub collection.
+      collections_path: ../../collections
+verifier:
+  name: ansible
+scenario:
+  # No prepare/cleanup: nothing is created, so there is nothing to arrange
+  # or tear down (the stubs are modules driven by env vars, not a service).
+  # No create/destroy: the default driver manages nothing. No idempotence
+  # step: the run includes the expected failures converge captures.
+  test_sequence:
+    - syntax
+    - converge
+    - verify

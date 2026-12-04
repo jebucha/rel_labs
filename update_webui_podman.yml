@@ -1,0 +1,42 @@
+---
+- name: Update Ollama and Open-WebUI Application
+  hosts: webui
+  become: yes
+
+  tasks:
+    #- name: Refresh Ollama
+    #  ansible.builtin.shell: |
+    #    /usr/bin/curl -fsSL https://ollama.com/install.sh | sh
+
+    - name: Stop running container if it exists
+      containers.podman.podman_container:
+        name: open-webui
+        state: stopped
+
+    - name: Remove old container if it exists
+      containers.podman.podman_container:
+        name: open-webui
+        state: absent
+
+    - name: Remove current image
+      containers.podman.podman_image:
+        name: ghcr.io/open-webui/open-webui
+        state: absent
+  
+    - name: Pull latest image from podman registry
+      # state: present pulls only when no matching image is cached locally —
+      # the "Remove current image" task above guarantees the removal, so this
+      # pull always fetches the fresh latest image (design D5). Keep the
+      # remove before the pull or the app can stay on a stale image.
+      containers.podman.podman_image:
+        name: ghcr.io/open-webui/open-webui
+        state: present
+
+    - name: Run new container from the latest image
+      containers.podman.podman_container:
+        name: open-webui
+        image: ghcr.io/open-webui/open-webui
+        volumes:
+          - open-webui:/app/backend/data
+        restart_policy: always
+        network_mode: host

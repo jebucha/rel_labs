@@ -113,3 +113,21 @@
         # one thing to prevent.
         allow_simultaneous: false
         ask_job_type_on_launch: true
+
+    - name: Update Webui Podman Job Template
+      ctrliq.ascender.job_template:
+        name: update_webui_podman
+        job_type: "run"
+        organization: "20031"
+        project: "rel_labs"
+        inventory: "20031 Inventory"
+        # The template's target: the Open-WebUI podman update playbook.
+        # Final value — pinned by T-ASCENDER-CONTROL-PLANE-OBJECTS-007
+        # (asserted in molecule/default/verify.yml).
+        playbook: "update_webui_podman.yml"
+        credentials:
+          - ascender_machine_key
+        # Two concurrent update runs against the same webui host is the
+        # one thing to prevent.
+        allow_simultaneous: false
+        ask_job_type_on_launch: true

@@ -3,16 +3,17 @@
 Ansible playbooks for the lab's Ascender control plane and the lab VMs it
 manages: the `20031` inventory and its `20031-source` inventory source (an
 SCM-backed sync of this repo), the `ssh_keys` custom credential type, the
-`deploy_prometheus_server`, `create_rocky10_vm`, and `update_rust_server`
-job templates, the `libvirt_vm` role that creates and destroys Rocky 10 VMs
-from the lab's template image, and the `rust_server` role that checks the
-lab's Rust dedicated server for updates and applies them when available.
+`deploy_prometheus_server`, `create_rocky10_vm`, `update_rust_server`, and
+`update_webui_podman` job templates, the `libvirt_vm` role that creates and
+destroys Rocky 10 VMs from the lab's template image, and the `rust_server`
+role that checks the lab's Rust dedicated server for updates and applies
+them when available.
 
 ## Layout
 
 - `ascender_as_code.yml` — the entry point (also the playbook the `rel_labs`
   project syncs for its job templates). Builds, in order: the inventory
-  chain, the credentials, and the three job templates.
+  chain, the credentials, and the four job templates.
 - `build_inventory.yml` — the inventory bootstrap it includes: the `20031
   Inventory` inventory, the `20031-source` source, the triggered update
   job, and the shared visibility waits.
@@ -29,6 +30,10 @@ lab's Rust dedicated server for updates and applies them when available.
   the `rust_server` role on `rust.jebucha.com` (checks for a Rust server
   update with the `rustserver` CLI, applies it when available, and then
   updates the installed mods with the CLI's `mu` subcommand).
+- `update_webui_podman.yml` — the `update_webui_podman` job template's
+  target: recreates the Open-WebUI podman container on the `webui` group's
+  host — stops and removes the old container and image, pulls the latest
+  image, and starts a fresh container.
 - `roles/` — `libvirt_vm` (input validation, thin-overlay creation from the
   template, cloud-init users, autostart, IP discovery, destruction),
   `rust_server` (Rust server update detection, conditional apply, and the
@@ -95,14 +100,15 @@ false so only one VM job runs at a time.
 
 ### Tests (Molecule scenarios)
 
-The scenarios live under `molecule/`. Four run entirely locally and fast:
+The scenarios live under `molecule/`. Five run entirely locally and fast:
 
 | Scenario | Command | What it does | Rough runtime |
 |----------|---------|--------------|---------------|
-| `default` | `molecule test -s default` | Full bootstrap against the stub Ascender, a steady-state re-run (the idempotence step), and verify asserting the whole control-plane contract (inventory chain, credential type, all three job templates, the survey) | ~1 minute |
+| `default` | `molecule test -s default` | Full bootstrap against the stub Ascender, a steady-state re-run (the idempotence step), and verify asserting the whole control-plane contract (inventory chain, credential type, all four job templates, the survey) | ~1 minute |
 | `exhaust` | `molecule test -s exhaust` | The source never becomes visible — the visibility wait's exact failure contract | ~2 minutes |
 | `vm-contract` | `molecule test -s vm-contract` | The `libvirt_vm` role's six input-validation failure contracts, run against `localhost` — no stub, no API, no libvirt (the validations all precede the role's first libvirt call) | seconds |
 | `rust-update` | `molecule test -s rust-update` | The `rust_server` role's update-detection / conditional-apply / summary / mods-update contracts, run against `localhost` with a stubbed `rustserver` binary — no stub API, no real server | seconds |
+| `webui-update` | `molecule test -s webui-update` | The `update_webui_podman.yml` playbook's recreate sequence and honest-failure contracts (image-pull and container-start failures), run against `localhost` with a stubbed `containers.podman` collection — no stub API, no podman, no real host | seconds |
 
 The `default` and `exhaust` scenarios are stub-backed: `prepare` starts
 `molecule/stub_ascender.py` on port 18071 and `cleanup` stops it. The

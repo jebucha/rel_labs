@@ -1,0 +1,11 @@
+---
+# The scenario inventory for molecule/webui-update's nested runs (design
+# D3): the real playbook targets the webui group, and here the group's
+# single host is aliased to a local connection, so the playbook runs against
+# localhost with no target host. The nested runs pass ansible_become=false
+# as an extra var — the play's become: yes would prompt for a sudo password
+# that does not exist here, and the stub modules need no root.
+webui:
+  hosts:
+    webui-stub:
+      ansible_connection: local
