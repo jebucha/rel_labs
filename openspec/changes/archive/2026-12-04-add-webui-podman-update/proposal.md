@@ -18,15 +18,16 @@ start fails — the template can never signal a broken update.
   `ask_job_type_on_launch: true`. No survey, no credential/limit prompts —
   the playbook targets the dedicated single-host `webui` group and takes no
   variables.
-- Replace the play-level `ignore_errors: true` in `update_webui_podman.yml`
-  and drop the redundant stop task: the container/image remove tasks
-  tolerate missing objects (the collection's default force delete also
-  stops a running container), while pull and container-start failures fail
-  the play so the job result is honest.
-- Fix the `webui` group's host entry in `inventory/hosts.yml`:
-  `beast.johnbuchanan.ne` is a typo of `beast.johnbuchanan.net` (the name
-  used by the `rocky` and `vm_hosts` groups); the entry also gains the same
-  `ansible_host` the `rocky` group gives that host. The inventory source's
+- Add `update_webui_podman.yml` to the repository (it was hand-run outside
+  version control) without play-level `ignore_errors: true` and without a
+  separate stop task: the container/image remove tasks tolerate missing
+  objects (the collection's default force delete also stops a running
+  container), while pull and container-start failures fail the play so the
+  job result is honest.
+- Add the `webui` group to `inventory/hosts.yml` with the single host
+  `beast.johnbuchanan.net` (the name the `rocky` and `vm_hosts` groups use)
+  and the same `ansible_host` the `rocky` group gives that host; the repo
+  file had no `webui` group at the base commit. The inventory source's
   content hash re-opens the SCM sync automatically, so no bootstrap change
   is needed.
 - Extend `molecule/default/verify.yml` with the new template's stub-backed
@@ -53,10 +54,10 @@ start fails — the template can never signal a broken update.
 ## Impact
 
 - `ascender_as_code.yml` — fourth job template task.
-- `update_webui_podman.yml` — error-handling rework (behavior of launches
-  changes: failures now report as failures).
-- `inventory/hosts.yml` — host rename; content-hash triggers inventory
-  source re-sync on next run.
+- `update_webui_podman.yml` — new to the repository; no play-level
+  `ignore_errors` (launch failures now report as failures).
+- `inventory/hosts.yml` — new `webui` group; content-hash triggers
+  inventory source re-sync on next run.
 - `molecule/default/verify.yml` — new assertion block; idempotence step now
   covers four templates.
 - New `molecule/webui-update/` scenario.

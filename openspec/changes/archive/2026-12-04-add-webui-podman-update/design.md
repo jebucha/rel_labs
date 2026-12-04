@@ -5,13 +5,14 @@
 See proposal.md — Why. Three job templates already exist in
 `ascender_as_code.yml`, each mirrored by a stub-backed requirement in
 `ascender-control-plane-objects` and assertions in
-`molecule/default/verify.yml`. The `webui` inventory group (one host)
-already exists in `inventory/hosts.yml`; the inventory source's
-content hash re-opens the SCM sync on any content edit, so the bootstrap
-chain needs no change.
+`molecule/default/verify.yml`. This change adds a single-host `webui`
+group to `inventory/hosts.yml`; the inventory source's content hash
+re-opens the SCM sync on any content edit, so the bootstrap chain needs no
+change.
 
-The playbook currently declares play-level `ignore_errors: true`, which
-predates this change and makes every launch report success.
+`update_webui_podman.yml` is new to the repository (it was hand-run on the
+lab); as hand-run it declared play-level `ignore_errors: true`, which made
+every launch report success.
 
 ## Goals / Non-Goals
 
@@ -93,11 +94,12 @@ shadowing two modules is smaller and deterministic.
 
 ### D4. Inventory fix
 
-Rename `beast.johnbuchanan.ne` to `beast.johnbuchanan.net` and give the
-entry `ansible_host: 192.168.1.239`, matching the `rocky` group's entry
-for the same host. The `source_vars` hash in `build_inventory.yml`
-detects the content change and re-triggers the source update on the next
-entry-point run; nothing else changes.
+Add the `webui` group with the single host `beast.johnbuchanan.net` and
+`ansible_host: 192.168.1.239`, matching the `rocky` group's entry for the
+same host (the repo file had no `webui` group at the base commit; `.net`
+is the name the `rocky` and `vm_hosts` groups use). The `source_vars` hash
+in `build_inventory.yml` detects the content change and re-triggers the
+source update on the next entry-point run; nothing else changes.
 
 ### D5. Pull-task parameter fix: `source: pull` → `state: present`
 
@@ -152,15 +154,15 @@ behavior.
 
 ## Risks / Trade-offs
 
-## Risks / Trade-offs
-
 - The first live launch falsified the original not-found-idempotence
   assumption for `state: stopped` (see D2's revision); the fix removed the
   stop task instead of adding a `failed_when`. The remaining assumption —
   that `state: absent` and `podman_image` report idempotent success for
-  not-present containers/images — is still pinned by the webui-update stub
-  (T-002); if a future collection version errors instead, the scenario
-  fails loudly and a targeted `failed_when` is the fix.
+  not-present containers/images — matches `containers.podman` 1.21.2's
+  source (`make_absent` reports no change; image `absent` no-ops) and is
+  modelled by the webui-update stub (T-002). Because the stub shadows the
+  real collection, a future collection change would surface only at a live
+  launch, not in the scenario; a targeted `failed_when` is then the fix.
 - Stub shadowing cannot rely on collection-path ordering alone —
   ansible-playbook prepends `<playbook_dir>/collections` ahead of
   `ANSIBLE_COLLECTIONS_PATH` (design D6) — so the scenario stages the
@@ -180,4 +182,21 @@ behavior.
    confirm the sequence and the honest error path.
 
 Rollback: delete the template task and restore the playbook; the
-inventory typo fix is harmless to keep.
+inventory entry is harmless to keep.
+
+## Test Strategy
+
+- **Runner:** Molecule 26.11.0 on ansible-core 2.19.11, installed per
+  `README.md` → Development (`uv tool install --python 3.13
+  "molecule==26.11.0" --with "ansible-core==2.19.11"`); the ad-hoc module
+  probe in task 2.2 also needs `ansible` on `PATH`.
+- **Full-suite command:** `molecule test -s default && molecule test -s exhaust && molecule test -s vm-contract && molecule test -s rust-update && molecule test -s webui-update`
+- **Prerequisites:**
+  - `cmd: molecule --version`
+  - `cmd: ansible-playbook --version`
+- regression: enabled
+- suite-timeout: 900
+
+The `live` and `vm-live` scenarios are excluded: both are destructive and
+gated on lab credentials (see `AGENTS.md`). The full-suite command is the
+same five-scenario local run task 4.1 verifies.
