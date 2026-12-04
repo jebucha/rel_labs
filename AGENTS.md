@@ -6,16 +6,18 @@ Guidance for AI coding agents working in this repository.
 
 This section covers the Molecule scenarios under `molecule/`: the
 root-level Ascender control-plane playbooks (`ascender_as_code.yml`,
-`build_inventory.yml`) and the `libvirt_vm` role (the `create_rocky10_vm`
-job template's target). The other sections in this file describe a
-different stack.
+`build_inventory.yml`), the `libvirt_vm` role (the `create_rocky10_vm`
+job template's target), and the `rust_server` role (the
+`update_rust_server` job template's target). The other sections in this
+file describe a different stack.
 
-Three scenarios run entirely locally:
+Four scenarios run entirely locally:
 
 ```sh
 molecule test -s default      # stub-backed — bootstrap, idempotence re-run, control-plane contract (~1 min)
 molecule test -s exhaust      # stub-backed — never-visible source, exact failure contract (~2 min)
 molecule test -s vm-contract  # stub-less — the role's input-validation contracts, seconds
+molecule test -s rust-update  # stub-less — the role's update contracts vs a stubbed rustserver CLI, seconds
 ```
 
 (Plain `molecule test` runs only the `default` scenario — Molecule's
@@ -25,6 +27,9 @@ themselves; its `MOLECULE_STUB_*` environment variables drive the
 additional matrix variants. `vm-contract` runs the `libvirt_vm` role's
 validation failure contracts against `localhost` with no API and no
 libvirt (every validation precedes the role's first libvirt call).
+`rust-update` runs the `rust_server` role's update contracts against
+`localhost` with no API and no real server (the `rustserver` CLI is
+replaced by a scenario-local stub).
 
 Molecule is pinned at 26.11.0 and installed with
 `uv tool install --python 3.13 "molecule==26.11.0" --with "ansible-core==2.19.11"`

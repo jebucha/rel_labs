@@ -18,8 +18,9 @@
 #   T-ASCENDER-CONTROL-PLANE-OBJECTS-001 — ssh_keys credential type (kind, fields, secret flags, extra-vars injectors)
 #   T-ASCENDER-CONTROL-PLANE-OBJECTS-003 — deploy_prometheus_server job template's full fields
 #   T-ASCENDER-CONTROL-PLANE-OBJECTS-004 — create_rocky10_vm job template (playbook target, credentials, survey)
-# T-ASCENDER-INVENTORY-BOOTSTRAP-007 and T-ASCENDER-CONTROL-PLANE-OBJECTS-002
-# both ride the built-in idempotence step configured in
+#   T-ASCENDER-CONTROL-PLANE-OBJECTS-005 — update_rust_server job template's full fields
+# T-ASCENDER-INVENTORY-BOOTSTRAP-007, T-ASCENDER-CONTROL-PLANE-OBJECTS-002
+# and -006 ride the built-in idempotence step configured in
 # molecule/default/molecule.yml (a re-run that reports any changed task
 # fails the step); T-ASCENDER-INVENTORY-BOOTSTRAP-005 lives in
 # molecule/exhaust/verify.yml.
@@ -43,6 +44,7 @@
          | hash('sha256') }}
     job_template_name: "deploy_prometheus_server"
     vm_job_template_name: "create_rocky10_vm"
+    rust_job_template_name: "update_rust_server"
     credential_type_name: "ssh_keys"
     # The expected extra-vars injector templates, with the '{{' escaping
     # custom_credentials.yml uses so the literal '{{ ... }}' survives
@@ -217,6 +219,30 @@
         - libvirt_vm_disk_gb
         - libvirt_vm_bridge
 
+    - name: Fetch the update_rust_server job template
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/?name={{ rust_job_template_name | urlencode }}&organization={{ org_id }}"
+        method: GET
+      register: rust_job_templates
+
+    - name: Set the Rust job template fact
+      ansible.builtin.set_fact:
+        rust_template: >-
+          {{ rust_job_templates.json.results
+             | selectattr('name', 'equalto', rust_job_template_name)
+             | first | default({}) }}
+
+    - name: Fetch the Rust template's credentials
+      ansible.builtin.uri:
+        url: "{{ stub_api }}/job_templates/{{ rust_template.id | default('') }}/credentials/"
+        method: GET
+      register: rust_creds
+
+    - name: Set the Rust credential names fact
+      ansible.builtin.set_fact:
+        rust_credential_names: >-
+          {{ rust_creds.json.results | map(attribute='name') | sort }}
+
     - name: Assert the bootstrapped state
       ansible.builtin.assert:
         that:
@@ -303,6 +329,16 @@
           - libvirt_vm_memory_mb.min | int >= 1024
           - libvirt_vm_vcpus.min | int >= 1
           - libvirt_vm_disk_gb.min | int >= 20
+          # T-ASCENDER-CONTROL-PLANE-OBJECTS-005: the Rust update job template's full fields.
+          - rust_template.name == rust_job_template_name
+          - rust_template.job_type == 'run'
+          - rust_template.organization | string == org_id
+          - rust_template.project | string == project.id | string
+          - rust_template.inventory | string == inventory.id | string
+          - rust_template.playbook == 'rust_update.yml'
+          - rust_credential_names == ['ascender_machine_key']
+          - rust_template.allow_simultaneous == false
+          - rust_template.ask_job_type_on_launch == true
         fail_msg: >-
           Bootstrapped state is wrong: org_id={{ org_id }}
           inventory={{ inventory }} source={{ source }}
@@ -312,3 +348,4 @@
           prometheus_credential_names={{ prometheus_credential_names }}
           vm_template={{ vm_template }} vm_credential_names={{ vm_credential_names }}
           vm_survey={{ vm_survey }}
+          rust_template={{ rust_template }} rust_credential_names={{ rust_credential_names }}

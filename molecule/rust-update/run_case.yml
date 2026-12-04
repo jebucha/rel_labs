@@ -1,0 +1,25 @@
+---
+# One case's role run for molecule/rust-update (converge.yml invokes this
+# via ansible-playbook once per case and captures its stdout — the role's
+# debug display lines are part of the contract under test). The rustserver
+# binary is the scenario's stub, passed in as rust_server_bin (design D2);
+# the control file converge.yml wrote for the case selects its behavior
+# (design D3). The role resolves through this scenario directory's roles/
+# symlink (playbook-adjacent lookup), not the molecule cfg's paths.
+- name: Run the rust_server role for one case
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Include the real rust_server role
+      ansible.builtin.include_role:
+        name: rust_server
+
+    # The role's set_fact lands in this play's scope; persist it so
+    # converge.yml can record the detected value structurally (the display
+    # lines in the run's stdout carry the rendered lowercase form).
+    - name: Record the detected fact
+      ansible.builtin.copy:
+        content: "{{ rust_update_available | to_json }}\n"
+        dest: "{{ rust_update_state_dir }}/fact-{{ rust_update_case }}.txt"
+        mode: "0644"

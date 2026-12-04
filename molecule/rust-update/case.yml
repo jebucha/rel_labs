@@ -1,0 +1,64 @@
+---
+# Per-case tasks for molecule/rust-update's converge.yml, included once per
+# case with `rust_case` set. Writes the case's control file, runs the real
+# role in a nested ansible-playbook (run_case.yml) whose stdout carries the
+# role's debug display lines, and copies the detected fact, the captured
+# output, and the case's stub-recorded invocations into a per-case state
+# file for verify.yml.
+#
+# The cases run sequentially and share the one control file (the stub reads
+# it per invocation); each case rewrites it before its run, so the case
+# name, the cu/u output modes, and the per-case log all stay in step.
+- name: Write the case's control file
+  ansible.builtin.copy:
+    content: |
+      # Control file for the rustserver stub (design D3), rewritten per
+      # case. The stub parses these flat key=value lines: `case` selects
+      # the per-case invocation log the stub appends to; `cu_mode` and
+      # `u_mode` select the output the stub emits for each subcommand.
+      case={{ rust_case.case }}
+      cu_mode={{ rust_case.cu_mode }}
+      u_mode={{ rust_case.u_mode }}
+    dest: "{{ rust_update_state_dir }}/control.conf"
+    mode: "0644"
+
+- name: Run the case's role invocation in a nested ansible-playbook
+  ansible.builtin.command:
+    argv:
+      - ansible-playbook
+      - "{{ playbook_dir }}/run_case.yml"
+      - "-e"
+      - "rust_server_bin={{ rust_update_stub_bin }}"
+      - "-e"
+      - "rust_update_case={{ rust_case.case }}"
+      - "-e"
+      - "rust_update_state_dir={{ rust_update_state_dir }}"
+  register: rust_case_run
+
+- name: Fail loudly if the case's role run did not complete
+  ansible.builtin.assert:
+    that:
+      - rust_case_run.rc == 0
+    fail_msg: >-
+      case {{ rust_case.case }} failed (rc={{ rust_case_run.rc }}):
+      {{ rust_case_run.stdout | default('') }}
+      {{ rust_case_run.stderr | default('') }}
+
+- name: Record the case's captures
+  ansible.builtin.copy:
+    content: |
+      # Captured by molecule/rust-update/converge.yml for case
+      # {{ rust_case.case }}: the fact the role detected (persisted by
+      # run_case.yml), the nested run's full stdout — which carries the
+      # role's debug display lines — and the invocations the stub
+      # recorded for this case.
+      case: {{ rust_case.case }}
+      rc: {{ rust_case_run.rc }}
+      fact: {{ lookup('ansible.builtin.file', rust_update_state_dir ~ '/fact-' ~ rust_case.case ~ '.txt') | trim }}
+      invocations:
+      {% for line in lookup('ansible.builtin.file', rust_update_state_dir ~ '/log-' ~ rust_case.case ~ '.txt').splitlines() %}
+        - {{ line }}
+      {% endfor %}
+      stdout: {{ rust_case_run.stdout | to_json }}
+    dest: "{{ rust_update_state_dir }}/case-{{ rust_case.case }}.yml"
+    mode: "0644"

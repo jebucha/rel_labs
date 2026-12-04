@@ -1,0 +1,86 @@
+---
+# Asserts the per-case captures converge.yml recorded (spec
+# T-RUST-SERVER-UPDATE-001 through -007). Each capture carries the case's
+# detected fact, the nested run's stdout — which carries the role's debug
+# display lines, the lowercase fact display and the one-line update summary
+# — and the invocations the rustserver stub recorded for the case.
+- name: Verify the rust_server role's update contracts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    rust_update_state_dir: >-
+      {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
+  tasks:
+    - name: Slurp the case captures
+      ansible.builtin.slurp:
+        src: "{{ rust_update_state_dir }}/case-{{ item }}.yml"
+      loop:
+        - update-available-plain
+        - up-to-date
+        - update-available-ansi
+        - update-without-success-line
+      register: raw_cases
+
+    - name: Parse each capture into a fact
+      ansible.builtin.set_fact:
+        "case_{{ item.item | replace('-', '_') }}": "{{ (item.content | b64decode) | from_yaml }}"
+      loop: "{{ raw_cases.results }}"
+
+    # The summary line the role's "Display update summary" task rendered,
+    # located in each update case's captured stdout. The up-to-date case
+    # has none: the task's task-level condition gates it off whenever no
+    # update was applied.
+    - name: Extract the summary lines
+      ansible.builtin.set_fact:
+        summary_plain: "{{ case_update_available_plain.stdout | regex_search('rc=\\d+ in [^\\n]*') }}"
+        summary_no_success: "{{ case_update_without_success_line.stdout | regex_search('rc=\\d+ in [^\\n]*') }}"
+
+    - name: Assert the rust_server role's update contracts
+      ansible.builtin.assert:
+        that:
+          # T-RUST-SERVER-UPDATE-001 — update available (plain output): the
+          # fact is true and the role displayed it in lowercase.
+          - case_update_available_plain.fact == true
+          - "'rust_update_available: true' in case_update_available_plain.stdout"
+          # T-RUST-SERVER-UPDATE-002 — up to date: the fact is false and the
+          # role displayed it in lowercase.
+          - case_up_to_date.fact == false
+          - "'rust_update_available: false' in case_up_to_date.stdout"
+          # T-RUST-SERVER-UPDATE-003 — the ANSI-wrapped marker is detected
+          # after escape stripping.
+          - case_update_available_ansi.fact == true
+          # T-RUST-SERVER-UPDATE-004 — the update-available case ran the u
+          # subcommand (the stub recorded it; the update task's change
+          # reporting is the shell default, design D5, so the recorded
+          # invocation is the evidence it reported change).
+          - "'cu' in case_update_available_plain.invocations"
+          - "'u' in case_update_available_plain.invocations"
+          # T-RUST-SERVER-UPDATE-005 — the up-to-date case ran only the
+          # read-only check: no u invocation. With the check task pinned
+          # unchanged (changed_when: false, design D5) and u the role's
+          # only mutating task, that absence is the run's zero-changed
+          # evidence.
+          - "'cu' in case_up_to_date.invocations"
+          - "'u' not in case_up_to_date.invocations"
+          # T-RUST-SERVER-UPDATE-006 — the summary line carries the exit
+          # code, the duration in Ansible's delta format, and SteamCMD's
+          # success line.
+          - summary_plain is not none
+          - "'rc=0' in summary_plain"
+          - "summary_plain | regex_search('\\d+:\\d\\d:\\d\\d(\\.\\d+)?') is not none"
+          - "'Success! App' in summary_plain"
+          # T-RUST-SERVER-UPDATE-007 — without a success line the summary
+          # falls back, and carries no success text.
+          - summary_no_success is not none
+          - "'rc=0' in summary_no_success"
+          - "'no success line found' in summary_no_success"
+          - "'Success! App' not in summary_no_success"
+        fail_msg: >-
+          rust_server role contracts wrong:
+          plain={{ case_update_available_plain | default('missing') }}
+          up_to_date={{ case_up_to_date | default('missing') }}
+          ansi={{ case_update_available_ansi | default('missing') }}
+          no_success={{ case_update_without_success_line | default('missing') }}
+          summary_plain={{ summary_plain | default('missing') }}
+          summary_no_success={{ summary_no_success | default('missing') }}

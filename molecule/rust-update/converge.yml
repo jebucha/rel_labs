@@ -1,0 +1,78 @@
+---
+# Captures the rust_server role's update contracts (spec
+# T-RUST-SERVER-UPDATE-001 through -007) by running the real role once per
+# case against the scenario-local rustserver stub (files/rustserver), with
+# each case's behavior selected by the control file the stub reads
+# (design D3). Four cases cover the seven spec scenarios:
+#   update-available-plain      -> -001 (fact true + lowercase display),
+#                                  -004 (the u subcommand ran),
+#                                  -006 (summary success line)
+#   up-to-date                  -> -002 (fact false + lowercase display),
+#                                  -005 (no u invocation — the
+#                                  zero-changed evidence)
+#   update-available-ansi       -> -003 (ANSI-wrapped marker still detected)
+#   update-without-success-line -> -007 (summary fallback)
+#
+# Each case's role run happens in a nested ansible-playbook (run_case.yml)
+# so converge can capture the role's debug display lines — the lowercase
+# fact display and the one-line summary are part of the contract the spec
+# pins — alongside the detected fact (persisted by run_case.yml) and the
+# case's stub-recorded invocations, all recorded in a per-case state file
+# under the repo-local .molecule/ state directory (the vm-contract capture
+# pattern). Unlike vm-contract's cases, none of these runs is expected to
+# fail: every case exercises a contract the role must meet, so a failing
+# run aborts converge with its captured output.
+- name: Converge — run the real role once per case against the stub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    rust_update_state_dir: >-
+      {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
+    # The stub binary the role runs instead of the production CLI
+    # (design D2: rust_server_bin is a role default; the scenario overrides
+    # it with the scenario-local stub).
+    rust_update_stub_bin: "{{ playbook_dir }}/files/rustserver"
+    # The case matrix. The control file's case name also selects the stub's
+    # per-case invocation log, so each role run's cu/u calls stay isolated.
+    rust_update_cases:
+      - case: update-available-plain
+        cu_mode: update-available
+        u_mode: success
+      - case: up-to-date
+        cu_mode: no-update
+        u_mode: success
+      - case: update-available-ansi
+        cu_mode: update-available-ansi
+        u_mode: success
+      - case: update-without-success-line
+        cu_mode: update-available
+        u_mode: no-success
+  tasks:
+    - name: Create the state directory
+      ansible.builtin.file:
+        path: "{{ rust_update_state_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Find previous captures
+      ansible.builtin.find:
+        paths: "{{ rust_update_state_dir }}"
+        patterns: 'control.conf,case-*.yml,fact-*.txt,log-*.txt'
+        file_type: file
+      register: rust_previous_captures
+
+    - name: Remove previous captures
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ rust_previous_captures.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Run each case's role invocation
+      ansible.builtin.include_tasks: case.yml
+      loop: "{{ rust_update_cases }}"
+      loop_control:
+        loop_var: rust_case
+        label: "{{ rust_case.case }}"

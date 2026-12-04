@@ -1,0 +1,42 @@
+---
+# rust-update scenario (spec T-RUST-SERVER-UPDATE-001 through -007): the
+# rust_server role's update-detection / conditional-apply / summary
+# contracts, run against the real role with the scenario-local rustserver
+# stub (files/rustserver) instead of the production CLI. No stub API and
+# no real server: the scenario is fully local and fast.
+#
+# Each case's behavior is selected by the control file converge.yml writes
+# for it (design D3); the role's detected fact, its debug display lines,
+# and the stub's recorded invocations are captured into per-case state
+# files under the repo-local .molecule/ state directory (the vm-contract
+# capture pattern), and verify.yml asserts the captures.
+driver:
+  name: default
+  options:
+    managed: false
+    ansible_connection_options:
+      ansible_connection: local
+ansible:
+  cfg:
+    defaults:
+      # Molecule writes this cfg into the scenario's ephemeral directory and
+      # sets ANSIBLE_CONFIG to it, so relative paths resolve against that
+      # temp directory, not the repo (see the sibling scenarios' notes).
+      # What actually resolves the repo's role tree — for this scenario's
+      # converge play and for the nested ansible-playbook runs converge
+      # spawns per case — is the playbook-adjacent lookup through this
+      # scenario directory's collections/ and roles/ symlinks. The cfg
+      # defaults are kept to mirror the sibling scenarios' molecule.yml
+      # files.
+      collections_path: ../../collections
+      roles_path: ../../roles
+verifier:
+  name: ansible
+scenario:
+  # No prepare/cleanup: nothing is created, so there is nothing to arrange
+  # or tear down (the stub is a file-driven script, not a service). No
+  # create/destroy: the default driver manages nothing.
+  test_sequence:
+    - syntax
+    - converge
+    - verify

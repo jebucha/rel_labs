@@ -1,0 +1,107 @@
+#!/bin/sh
+# Stub of the rustserver CLI for the molecule/rust-update scenario.
+#
+# The real CLI lives at /home/rustserver/rustserver on rust.jebucha.com
+# (root-owned, not writable by the test user), so the scenario replaces it
+# via the role's rust_server_bin variable (design D2) and runs the real
+# role against this stub.
+#
+# Behaviour is driven by a control file the scenario's converge playbook
+# writes before each role run (design D3 — control-file drive, not
+# env-var), with the same flat key=value layout:
+#
+#   case=...       the scenario's case name. Selects the per-case
+#                  invocation log this stub appends to, so each role
+#                  run's cu/u calls stay isolated and verify.yml can
+#                  assert the recorded invocations per case.
+#   cu_mode=...    update-available | update-available-ansi | no-update
+#                  the `cu` output this stub emits. The output strings
+#                  mirror the real CLI's observed format: a bare
+#                  `Update available` line (the role's detection regex
+#                  pins it exactly), optionally ANSI-wrapped.
+#   u_mode=...     success | no-success
+#                  whether the `u` output carries SteamCMD's
+#                  `Success! App` line — the role's summary task greps
+#                  for it, and its absence is the fallback case.
+#
+# The control file and the per-case logs live in the repo-local
+# .molecule/rust-update/ state directory, derived here from this
+# script's own location so the stub behaves identically whether it is
+# invoked directly or through the role.
+
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$script_dir/../../.." && pwd)
+state_dir="$repo_root/.molecule/rust-update"
+control_file="$state_dir/control.conf"
+
+if [ $# -ne 1 ]; then
+    echo "usage: rustserver <cu|u>" >&2
+    exit 2
+fi
+subcommand=$1
+
+if [ ! -f "$control_file" ]; then
+    echo "rustserver stub: control file $control_file not found" >&2
+    exit 1
+fi
+
+get() {
+    sed -n "s/^$1=//p" "$control_file"
+}
+
+case_name=$(get case)
+if [ -z "$case_name" ]; then
+    echo "rustserver stub: control file $control_file has no 'case=' line" >&2
+    exit 1
+fi
+
+# Record the invocation in the per-case log (one subcommand per line).
+printf '%s\n' "$subcommand" >> "$state_dir/log-$case_name.txt"
+
+case "$subcommand" in
+    cu)
+        mode=$(get cu_mode)
+        case "$mode" in
+            update-available)
+                echo "Checking for updates..."
+                echo "Update available"
+                ;;
+            update-available-ansi)
+                echo "Checking for updates..."
+                printf '\033[1;32mUpdate available\033[0m\n'
+                ;;
+            no-update)
+                echo "Checking for updates..."
+                echo "Server is up to date"
+                ;;
+            *)
+                echo "rustserver stub: unknown cu_mode '$mode'" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    u)
+        mode=$(get u_mode)
+        case "$mode" in
+            success)
+                echo "Updating Rust dedicated server..."
+                echo "Success! App 258550 fully installed."
+                ;;
+            no-success)
+                echo "Updating Rust dedicated server..."
+                echo "Update finished without a success line."
+                ;;
+            *)
+                echo "rustserver stub: unknown u_mode '$mode'" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    *)
+        echo "rustserver stub: unknown subcommand '$subcommand'" >&2
+        exit 2
+        ;;
+esac
+exit 0

@@ -1,0 +1,5 @@
+---
+- name: Check RustServer updates
+  hosts: rust.jebucha.com
+  roles:
+    - rust_server

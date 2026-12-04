@@ -1,0 +1,42 @@
+---
+# Read-only check: never reports changed, so an up-to-date run reports zero
+# changed tasks (the `u` task below is the role's only mutating task and
+# keeps the shell module's default change reporting).
+- name: Run rustserver check update
+  ansible.builtin.shell: "{{ rust_server_bin }} cu"
+  register: update_result
+  changed_when: false
+
+- name: Display update result
+  ansible.builtin.debug:
+    msg: '{{ update_result.stdout_lines }}'
+
+# NOTE: the value is a double-quoted YAML scalar on purpose. In a plain or
+# folded scalar the backslashes reach Jinja unprocessed (Jinja does not
+# unescape string literals), and the regex would then contain a literal
+# backslash pair that never matches the ANSI escapes in the command output.
+# Double-quoted YAML lets YAML resolve \x1b to the ESC byte and \\[ to \[.
+- name: Detect update availability from check-update output
+  ansible.builtin.set_fact:
+    rust_update_available: "{{ update_result.stdout | regex_replace('\x1b\\[[0-9;]*[A-Za-z]', '') | regex_search('^Update available$', ignorecase=true, multiline=true) is not none }}"
+
+# Prints explicit lowercase true/false: Jinja renders booleans as True/False,
+# and the spec's test pass criteria assert the lowercase form.
+- name: Display update availability fact
+  ansible.builtin.debug:
+    msg: 'rust_update_available: {{ "true" if rust_update_available else "false" }}'
+
+- name: Apply update when available
+  ansible.builtin.shell: "{{ rust_server_bin }} u"
+  when: rust_update_available
+  register: server_updating
+
+# One-line summary of the update run: exit code, wall time, and SteamCMD's
+# success line. The condition lives at task level (not inside the debug
+# module's arguments, which ansible-core rejects as an unsupported
+# parameter) and gates the task like the update task itself, because
+# `server_updating` is undefined on up-to-date runs.
+- name: Display update summary
+  when: rust_update_available
+  ansible.builtin.debug:
+    msg: "rc={{ server_updating.rc }} in {{ server_updating.delta }} - {{ server_updating.stdout_lines | select('search', 'Success! App') | list | join(' ') | default('no success line found', true) }}"

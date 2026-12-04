@@ -1,0 +1,6 @@
+---
+# Path to the rustserver CLI. The default is the production binary's path on
+# rust.jebucha.com (it equals the path the role hardcoded before this
+# variable existed). The molecule/rust-update scenario overrides it with a
+# scenario-local stub so the real role runs without the real CLI.
+rust_server_bin: /home/rustserver/rustserver

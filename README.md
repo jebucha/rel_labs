@@ -3,15 +3,16 @@
 Ansible playbooks for the lab's Ascender control plane and the lab VMs it
 manages: the `20031` inventory and its `20031-source` inventory source (an
 SCM-backed sync of this repo), the `ssh_keys` custom credential type, the
-`deploy_prometheus_server` and `create_rocky10_vm` job templates, and the
-`libvirt_vm` role that creates and destroys Rocky 10 VMs from the lab's
-template image.
+`deploy_prometheus_server`, `create_rocky10_vm`, and `update_rust_server`
+job templates, the `libvirt_vm` role that creates and destroys Rocky 10 VMs
+from the lab's template image, and the `rust_server` role that checks the
+lab's Rust dedicated server for updates and applies them when available.
 
 ## Layout
 
 - `ascender_as_code.yml` — the entry point (also the playbook the `rel_labs`
   project syncs for its job templates). Builds, in order: the inventory
-  chain, the credentials, and the two job templates.
+  chain, the credentials, and the three job templates.
 - `build_inventory.yml` — the inventory bootstrap it includes: the `20031
   Inventory` inventory, the `20031-source` source, the triggered update
   job, and the shared visibility waits.
@@ -24,10 +25,14 @@ template image.
   VM from the template, `absent` destroys it and removes its overlay disk).
 - `deploy_prometheus.yml` — the `deploy_prometheus_server` job template's
   target: deploys the Prometheus stack to the `prometheus` group.
+- `rust_update.yml` — the `update_rust_server` job template's target: runs
+  the `rust_server` role on `rust.jebucha.com` (checks for a Rust server
+  update with the `rustserver` CLI and applies it when available).
 - `roles/` — `libvirt_vm` (input validation, thin-overlay creation from the
-  template, cloud-init users, autostart, IP discovery, destruction) plus
-  the vendored monitoring roles (`prometheus`, `node_exporter`,
-  `blackbox_exporter`).
+  template, cloud-init users, autostart, IP discovery, destruction),
+  `rust_server` (Rust server update detection and conditional apply via the
+  `rustserver` CLI), plus the vendored monitoring roles (`prometheus`,
+  `node_exporter`, `blackbox_exporter`).
 - `inventory/hosts.yml` — the static inventory: `rocky` (the lab hosts,
   including `beast.johnbuchanan.net`), `vm_hosts` (the VM host),
   `prometheus`, `debian`, and `ubuntu` groups.
@@ -88,13 +93,14 @@ false so only one VM job runs at a time.
 
 ### Tests (Molecule scenarios)
 
-The scenarios live under `molecule/`. Three run entirely locally and fast:
+The scenarios live under `molecule/`. Four run entirely locally and fast:
 
 | Scenario | Command | What it does | Rough runtime |
 |----------|---------|--------------|---------------|
-| `default` | `molecule test -s default` | Full bootstrap against the stub Ascender, a steady-state re-run (the idempotence step), and verify asserting the whole control-plane contract (inventory chain, credential type, both job templates, the survey) | ~1 minute |
+| `default` | `molecule test -s default` | Full bootstrap against the stub Ascender, a steady-state re-run (the idempotence step), and verify asserting the whole control-plane contract (inventory chain, credential type, all three job templates, the survey) | ~1 minute |
 | `exhaust` | `molecule test -s exhaust` | The source never becomes visible — the visibility wait's exact failure contract | ~2 minutes |
 | `vm-contract` | `molecule test -s vm-contract` | The `libvirt_vm` role's six input-validation failure contracts, run against `localhost` — no stub, no API, no libvirt (the validations all precede the role's first libvirt call) | seconds |
+| `rust-update` | `molecule test -s rust-update` | The `rust_server` role's update-detection / conditional-apply / summary contracts, run against `localhost` with a stubbed `rustserver` binary — no stub API, no real server | seconds |
 
 The `default` and `exhaust` scenarios are stub-backed: `prepare` starts
 `molecule/stub_ascender.py` on port 18071 and `cleanup` stops it. The
