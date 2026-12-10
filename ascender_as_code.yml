@@ -125,6 +125,12 @@
         # Final value — pinned by T-ASCENDER-CONTROL-PLANE-OBJECTS-007
         # (asserted in molecule/default/verify.yml).
         playbook: "update_webui_podman.yml"
+        # Pin the SSH identity at the template level, a second lever behind
+        # the play's vars (update_webui_podman.yml): the machine credential
+        # connects as its username (john) by default, but the served
+        # container lives in root's podman store. Verified on job 336.
+        extra_vars:
+          ansible_user: root
         credentials:
           - ascender_machine_key
         # Two concurrent update runs against the same webui host is the

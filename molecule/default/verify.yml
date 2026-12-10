@@ -375,6 +375,12 @@
           - webui_credential_names == ['ascender_machine_key']
           - webui_template.allow_simultaneous == false
           - webui_template.ask_job_type_on_launch == true
+          # -007 (continued): the template pins the SSH identity through
+          # extra_vars — without it Ascender connects as the machine
+          # credential's username (john), which reaches john's rootless
+          # podman store instead of the root store that serves the
+          # container (see update_webui_podman.yml).
+          - (webui_template.extra_vars | from_yaml).ansible_user == 'root'
         fail_msg: >-
           Bootstrapped state is wrong: org_id={{ org_id }}
           inventory={{ inventory }} source={{ source }}

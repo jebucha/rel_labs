@@ -1,32 +1,19 @@
 ---
 - name: Update Ollama and Open-WebUI Application
   hosts: webui
-  # Ascender injects the machine credential's username (ascender_machine_key:
-  # username=john, become_method=sudo) at extra-vars precedence — above
-  # playbook vars. Job 332 connected as john despite vars: ansible_user: root
-  # + become: yes, while job 292 (rust, no become) let play vars win — so
-  # requesting become is implicated in the override; drop it and pin the
-  # identity explicitly. The served open-webui container lives in root's
-  # podman store, so connect as root: the ascender controller key
+  # The served open-webui container lives in root's podman store, while the
+  # machine credential (ascender_machine_key) connects as its username (john)
+  # by default — pin the SSH identity to root so the play reaches the right
+  # store. The ascender controller key
   # (SHA256:2cMtxxU2aDnRB8O198qGCNPbUnSWnxL1USbaaR9Gq/Y) is authorized for
-  # root on beast.
+  # root on beast. Do not re-add `become`: job 332 showed become + this play
+  # var still connecting as the credential's john, while without become the
+  # play var wins (jobs 292 and 336). The template's extra_vars (see
+  # ascender_as_code.yml) pins the same identity as a second lever.
   vars:
     ansible_user: root
 
   tasks:
-    # DIAGNOSTIC tasks — remove once the identity investigation resolves.
-    - name: DIAG - record effective identity on the target
-      ansible.builtin.command: /usr/bin/id
-      register: diag_id
-      changed_when: false
-
-    - name: DIAG - show resolved connection vars
-      ansible.builtin.debug:
-        msg:
-          - "ansible_user={{ ansible_user | default('UNSET') }}"
-          - "ansible_ssh_user={{ ansible_ssh_user | default('UNSET') }}"
-          - "ansible_connection={{ ansible_connection | default('UNSET') }}"
-
     #- name: Refresh Ollama
     #  ansible.builtin.shell: |
     #    /usr/bin/curl -fsSL https://ollama.com/install.sh | sh
