@@ -94,7 +94,7 @@
   delta is landed work formalized by this change's spec — it has no
   implementation task here, only this confirmation and task 3.2's live
   re-run).
-- [ ] 3.2 Live confirmation (lab-gated, per AGENTS.md; the live
+- [x] 3.2 Live confirmation (lab-gated, per AGENTS.md; the live
   counterpart of design.md's Migration Plan step 2 — it carries no spec
   scenario of its own, the same behavior being pinned offline by
   T-WEBUI-PODMAN-UPDATE-001 through -008): re-run the entry
