@@ -103,7 +103,8 @@
   canonical form); force `POST /api/v2/projects/23/update/`, confirm
   `scm_revision` matches the release HEAD, launch `update_webui_podman`
   once, and confirm the job succeeds with the verification task passing:
-  root store, container running, image match, `/health` green.
+  root store, container running, image match, `/health` green. Live
+  confirmation recorded 2026-12-10: job 346 (validation VD-3 follow-up).
 
 ## Workflow follow-up
 
