@@ -81,14 +81,26 @@
           this play pins ansible_user: root (see the identity comment at the
           top of this file).
 
+    - name: Verify exactly one pulled image is reported for comparison
+      ansible.builtin.assert:
+        that:
+          # Guard in its own task, before any indexing of the pull result
+          # (design D1's Risks guard): the pull result's image list must
+          # hold exactly one inspect dict. Kept separate from the
+          # running/image assert below so this failure renders the named
+          # fail_msg instead of an indexing error in that assert's fail_msg.
+          - webui_pulled_image.image | length == 1
+        fail_msg: >-
+          post-run verification failed: expected exactly one pulled image
+          inspect dict to compare against the served container, found
+          {{ webui_pulled_image.image | length }}. The pull result's shape
+          may have changed in a collection update.
+
     - name: Verify the open-webui container is running the image this play pulled
       ansible.builtin.assert:
         that:
-          # Guard before indexing (design D1's Risks guard): the pull result's
-          # image list must hold exactly one inspect dict, so a future
-          # collection shape change fails this loud assert instead of an
-          # indexing error.
-          - webui_pulled_image.image | length == 1
+          # Indexing image[0] is safe here: the preceding task proved the
+          # pull result's image list holds exactly one entry.
           - webui_served_container.containers[0].State.Running
           - webui_served_container.containers[0].Image == webui_pulled_image.image[0].Id
         fail_msg: >-
