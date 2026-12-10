@@ -1,6 +1,16 @@
 ---
 - name: Update Ollama and Open-WebUI Application
   hosts: webui
+  # Ascender runs jobs as the machine credential's default SSH user (john) and
+  # ignores this play's become keyword — verified on job 326 (2026-12-10): with
+  # become_enabled=true on the template, tasks still ran as uid 1000 and touched
+  # john's rootless podman store instead of the root store that owns the served
+  # open-webui container. The ascender controller key
+  # (SHA256:2cMtxxU2aDnRB8O198qGCNPbUnSWnxL1USbaaR9Gq/Y) is authorized for root
+  # on beast, so connect as root directly — the same override pattern as
+  # rust_update.yml. become: yes remains as a harmless no-op under root.
+  vars:
+    ansible_user: root
   become: yes
 
   tasks:
