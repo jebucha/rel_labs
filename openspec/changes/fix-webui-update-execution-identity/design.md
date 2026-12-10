@@ -31,7 +31,7 @@ Established 2026-12-10 on the lab Ascender (v25.6.3 EE, ansible-core
 
 1. **Jobs SSH as the machine credential's username** (`inputs.username`,
    here `john`), not as any user named in the playbook — unless the override
-   lands (fact 3).
+   lands (fact 4).
 2. **The play's `become` keyword is ignored.** Three independent proofs:
    webui job facts showed `effective_uid=1000` with john's store modified
    and root's untouched; prometheus job 276 (`become: true`) failed with
@@ -87,7 +87,7 @@ historical record); the corrections, for anyone reading that design:
 
 **Non-Goals:**
 
-- No HTTP health-check task in the playbook (D3 rationale; live evidence
+- No HTTP health-check task in the playbook (D1 rationale; live evidence
   below covers the serving path once).
 - No standardization on rootless podman — rejected earlier: it would move
   the user's 1.2G data volume for no functional gain.
@@ -103,13 +103,18 @@ historical record); the corrections, for anyone reading that design:
 
 After the start, the playbook registers the pull result, queries the running
 container with `containers.podman.podman_container_info` (`name:
-open-webui`), and asserts: exactly one container returned, `State.Running`
-true, and its `Image` (digest) equal to the pulled image's `Id`. A real
+open-webui`), and asserts in two steps: (1) exactly one container
+returned, `containers | length == 1`, whose `fail_msg` carries the literal
+prefix `post-run verification failed` and names the identity trap (the job
+may have connected to the wrong user's podman store); (2) that container's
+`State.Running` is true and its `Image` — the image ID, distinct from the
+separate `ImageDigest` field — equals the pulled image's `Id`, whose
+`fail_msg` carries the same literal prefix and renders the observed
+`State.Running`, `Image`, and pulled `Id` values. A real
 `podman_container_info` with a not-present name returns `containers: []`
 (verified against the vendored 1.21.2 source: `get_containers_facts`
 returns `[]` on "no such"), so a wrong-store connection — the incident's
-failure mode — fails the length assertion with the fail message naming the
-identity trap explicitly.
+failure mode — fails assertion (1).
 
 The assertion covers every failure mode the incident produced:
 
@@ -148,18 +153,25 @@ patterns (journal-before-acting, control env vars, loud refusal without
 `WEBUI_STUB_JOURNAL`):
 
 1. **`podman_image` stub**: the pull operation additionally returns
-   `image: [{Id: <fixed fake digest>, ...}]`, mirroring the real module's
+   `image: [{Id: <STUB_IMAGE_ID>, ...}]`, mirroring the real module's
    pull result shape (a list of image inspect dicts) — job 332's stdout
-   confirmed the real shape. A module-level constant shared with the info
-   stub keeps the pair consistent.
+   confirmed the real shape. The fixed fake digest `STUB_IMAGE_ID` is a
+   module-level constant literal defined in each stub file (the stubs are
+   standalone entrypoints, so the literal is duplicated between the image
+   and info stubs and kept in sync by review).
 2. **New `podman_container_info` stub**: journals operation `info` with the
    target name; by default returns one container — `State.Running: true`,
-   `Image` equal to the shared fake digest, `Name: open-webui`. New control
-   env var `WEBUI_STUB_FAIL_VERIFY=1` flips the reported state to
-   `Running: false` (the crash-looped shadow state), which the playbook's
-   assertion must fail on.
+   `Image` equal to `STUB_IMAGE_ID`, `Name: open-webui`. The
+   control env var `WEBUI_STUB_FAIL_VERIFY` selects the injected
+   verification-failure state: `1` reports `Running: false` (the
+   crash-looped shadow state, T-006), `missing` returns `containers: []`
+   (the wrong-store state, T-007), and `stale` reports `Running: true` with
+   an `Image` ID different from `STUB_IMAGE_ID` (T-008) — each of which the
+   playbook's assertions must fail on.
 3. **Converge**: a fifth case, `fail-verify`, following the fail-pull /
-   fail-start block-rescue capture pattern; the present/missing captures'
+   fail-start block-rescue capture pattern, plus `fail-verify-missing` and
+   `fail-verify-stale` cases injecting the other two knob modes the same
+   way; the present/missing captures'
    journals grow the trailing `info` operation, and verify's T-001/T-002
    sequence assertions become five operations
    (`['podman_container', 'podman_image', 'podman_image', 'podman_container',
@@ -167,9 +179,11 @@ patterns (journal-before-acting, control env vars, loud refusal without
    'info']`). T-003/T-004 are unchanged: a play failing at pull/start never
    reaches the verification.
 
-The verify step additionally asserts the fail-verify run reached the
-verification task, reported the injected state there, and journaled `info`
-as the last operation — the -006 contract.
+The verify step additionally asserts each fail-verify run reached the
+verification task, its output carried the literal `post-run verification
+failed` prefix with the injected state (rendered `State.Running=False` for
+-006, `wrong user's podman store` for -007, the differing `Image`/`Id`
+values for -008), and journaled `info` as the last operation.
 
 ### D4. Archive untouched; corrections live here
 
@@ -205,11 +219,14 @@ section is the single correction point, and the playbook's identity comment
 2. Re-run the entry point (`ascender_as_code.yml`) against the lab —
    idempotent by design (the live JT already carries the pin); then force
    `POST /api/v2/projects/23/update/`, confirm `scm_revision` matches HEAD,
-   and launch `update_webui_podman` once (fact 5's launch sequence) to
+   and launch `update_webui_podman` once (Context's launch-sequence bullet) to
    confirm the verification task passes against the real host: root store,
    container running, image match.
-3. Before archiving: bump the app's minor version (`uv version --bump
-   minor`) per AGENTS.md — the change ships user-visible behavior.
+
+No version bump applies before archiving: AGENTS.md's `uv version --bump
+minor` rule targets the Python-app stack, and this repo carries no
+`pyproject.toml` or other versioned app artifact (verified 2026-12-10) —
+the rule's premise does not hold here.
 
 Rollback: revert the verification task commit; the identity fix stands
 alone. Removing the pin would recreate the incident — it is not a rollback

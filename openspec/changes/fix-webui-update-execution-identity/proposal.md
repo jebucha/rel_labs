@@ -18,8 +18,8 @@ serving again, and to correct the design history that masked the defect.
 
 ## What Changes
 
-- **Execution identity fix (LANDED on main, verified live — jobs 4c42188,
-  8681eda, 70c42f8; job 336):** `update_webui_podman.yml` pins
+- **Execution identity fix (LANDED on main, verified live — commits 4c42188,
+  8681eda, 70c42f8; live job 336):** `update_webui_podman.yml` pins
   `ansible_user: root` at play level and drops `become` entirely (combining
   `become` with an `ansible_user` override makes Ascender fall back to the
   credential's user — job 332); the `update_webui_podman` job template pins
@@ -33,10 +33,12 @@ serving again, and to correct the design history that masked the defect.
   but not serving" — the exact failure that hid this defect for six days —
   can no longer happen silently.
 - **Scenario contracts (NEW):** the `webui-update` stub gains a
-  `podman_container_info` stub and a `WEBUI_STUB_FAIL_VERIFY` knob; the
-  steady-state journal assertions grow to the five-operation sequence; a new
-  fail-verify case pins the new failure contract (T-WEBUI-PODMAN-UPDATE-005,
-  -006).
+  `podman_container_info` stub and a `WEBUI_STUB_FAIL_VERIFY` knob (modes
+  `1`/`missing`/`stale` for the not-running, missing-container, and
+  stale-image states); the steady-state journal assertions grow to the
+  five-operation sequence; new fail-verify cases pin the new failure
+  contracts (T-WEBUI-PODMAN-UPDATE-006 through -008), and the
+  steady-state contract grows T-WEBUI-PODMAN-UPDATE-005.
 - **Corrected design history (DOCUMENTATION):** the archived
   `2026-12-04-add-webui-podman-update` design's D2/D5 mechanism claims were
   wrong (the pull never failed; the "old form" never worked via Ascender —
@@ -59,8 +61,9 @@ serving again, and to correct the design history that masked the defect.
 - `webui-podman-update`: the "Container recreation sequence" requirement's
   privilege-escalation wording is replaced by the pinned-root identity (no
   `become`), its steady-state scenarios grow the post-start verification
-  call, and a new "Post-run serving verification" requirement (plus its
-  failure contract) is added.
+  call, a new "Post-run serving verification" requirement (plus its
+  failure contracts) is added, and the "Honest failure reporting"
+  requirement gains post-run verification in its failure list.
 - `ascender-control-plane-objects`: the "WebUI update job template"
   requirement gains the `extra_vars` identity pin (`ansible_user: root`) as
   a template field the entry point must create.

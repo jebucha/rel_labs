@@ -12,7 +12,7 @@ The playbook SHALL target the `webui` inventory group as root (pinned via `ansib
 - **ID**: T-WEBUI-PODMAN-UPDATE-001
 - **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-001
 - **Command**: molecule test -s webui-update
-- **Pass**: Molecule exits 0 and the verify step asserts the stub journal's five-operation order, the start operation's volume, restart policy, and network mode, and the container info call's target name
+- **Pass**: Molecule exits 0 and the verify step asserts the stub journal's five-operation order and the start operation's volume, restart policy, and network mode (the container info call's target name and last position are asserted by T-WEBUI-PODMAN-UPDATE-005)
 
 #### Scenario: Missing container and image are tolerated
 - **GIVEN** the stubbed podman reports no `open-webui` container and no local image, so the remove operations report not-found
@@ -22,6 +22,27 @@ The playbook SHALL target the `webui` inventory group as root (pinned via `ansib
 - **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-002
 - **Command**: molecule test -s webui-update
 - **Pass**: Molecule exits 0 and the verify step asserts the converge run succeeded despite the not-found remove responses and the journal shows pull, start, and info still executed
+
+### Requirement: Honest failure reporting
+The playbook SHALL NOT use play-level `ignore_errors`. Failures after the tolerated not-found cases — image pull, container start, and post-run verification — SHALL fail the play so the job result reflects reality.
+
+#### Scenario: Image pull failure fails the play
+- **GIVEN** the stubbed podman is told to fail the image pull
+- **WHEN** the playbook runs
+- **THEN** the run fails at the pull task and the container start does not execute
+- **ID**: T-WEBUI-PODMAN-UPDATE-003
+- **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-003
+- **Command**: molecule test -s webui-update
+- **Pass**: Molecule exits 0; the verify step's failure-contract run shows the converge play failed on the pull task and the journal shows no container start after the failed pull
+
+#### Scenario: Container start failure fails the play
+- **GIVEN** the stubbed podman is told to fail the container start
+- **WHEN** the playbook runs
+- **THEN** the run fails at the start task
+- **ID**: T-WEBUI-PODMAN-UPDATE-004
+- **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-004
+- **Command**: molecule test -s webui-update
+- **Pass**: Molecule exits 0; the verify step's failure-contract run shows the converge play failed on the container start task
 
 ## ADDED Requirements
 
@@ -35,13 +56,31 @@ After the container start, the playbook SHALL verify that the `open-webui` conta
 - **ID**: T-WEBUI-PODMAN-UPDATE-005
 - **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-005
 - **Command**: molecule test -s webui-update
-- **Pass**: Molecule exits 0 and the verify step asserts the steady-state case's journal places the container info operation last, after the start, with `open-webui` as its target
+- **Pass**: Molecule exits 0 and the verify step asserts the steady-state case's journal places the container info operation last, after the start, with its target name the list `['open-webui']` (the module's `name` argument is a list; the stub journals it as such)
 
 #### Scenario: Verification failure fails the play
-- **GIVEN** the stubbed podman is told the `open-webui` container it reports is not running the pulled image — the crash-looped shadow state the December 2026 defect produced
+- **GIVEN** the stubbed podman is told the `open-webui` container it reports is not running (`State.Running` false) — the crash-looped shadow state the December 2026 defect produced
 - **WHEN** the playbook runs
-- **THEN** the run fails at the verification task and the failure names the mismatch — the container start's success alone does not carry the job
+- **THEN** the run fails at the verification task and the failure output carries the literal `post-run verification failed` prefix naming the running-state mismatch — the container start's success alone does not carry the job
 - **ID**: T-WEBUI-PODMAN-UPDATE-006
 - **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-006
 - **Command**: molecule test -s webui-update
-- **Pass**: Molecule exits 0; the verify step's failure-contract run shows the converge play failed at the verification task, reported the stub's injected not-running state there, and the journal shows the info operation as the last one
+- **Pass**: Molecule exits 0; the verify step's failure-contract run shows the converge play failed at the verification task, the output contains `post-run verification failed` with the rendered not-running state (`State.Running=False`), and the journal shows the info operation as the last one
+
+#### Scenario: Missing container at verification fails the play
+- **GIVEN** the stubbed podman is told the container info call returns no container (`containers` empty) — the wrong-store state the December 2026 defect produced when the job connected to the wrong user's store
+- **WHEN** the playbook runs
+- **THEN** the run fails at the verification task and the failure output carries the literal `post-run verification failed` prefix naming the identity trap (the job may have connected to the wrong user's podman store)
+- **ID**: T-WEBUI-PODMAN-UPDATE-007
+- **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-007
+- **Command**: molecule test -s webui-update
+- **Pass**: Molecule exits 0; the verify step's failure-contract run shows the converge play failed at the verification task, the output contains `post-run verification failed` and `wrong user's podman store`, and the journal shows the info operation as the last one
+
+#### Scenario: Stale image at verification fails the play
+- **GIVEN** the stubbed podman is told the running `open-webui` container reports an `Image` ID different from the image the play just pulled
+- **WHEN** the playbook runs
+- **THEN** the run fails at the verification task and the failure output carries the literal `post-run verification failed` prefix naming the image mismatch
+- **ID**: T-WEBUI-PODMAN-UPDATE-008
+- **File**: molecule/webui-update/verify.yml::T-WEBUI-PODMAN-UPDATE-008
+- **Command**: molecule test -s webui-update
+- **Pass**: Molecule exits 0; the verify step's failure-contract run shows the converge play failed at the verification task, the output contains `post-run verification failed` with the rendered container `Image` and pulled `Id` values differing, and the journal shows the info operation as the last one
