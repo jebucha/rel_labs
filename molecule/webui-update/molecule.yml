@@ -1,14 +1,14 @@
 ---
-# webui-update scenario (spec T-WEBUI-PODMAN-UPDATE-001 through -004): the
-# real update_webui_podman.yml's recreate sequence and honest-failure
-# contract, run against the scenario-local stub containers.podman collection
-# (collections/) instead of the real one — no podman, no target host, no
-# stub API. The stubs journal every call and read WEBUI_STUB_* control env
-# vars (design D3); converge.yml captures each case's journal and outcome
-# into per-case state files under the repo-local .molecule/ state directory
-# (the rust-update capture pattern), and the two failure contracts use the
-# exhaust scenario's expectation-of-failure pattern so `molecule test`
-# exits 0 and verify.yml can assert on the captures.
+# webui-update scenario (spec T-WEBUI-PODMAN-UPDATE-001 through -008): the
+# real update_webui_podman.yml's recreate sequence, honest-failure contract,
+# and post-run serving verification, run against the scenario-local stub
+# containers.podman collection (collections/) instead of the real one — no
+# podman, no target host, no stub API. The stubs journal every call and read
+# WEBUI_STUB_* control env vars (design D3); converge.yml captures each
+# case's journal and outcome into per-case state files under the repo-local
+# .molecule/ state directory (the rust-update capture pattern), and the five
+# failure contracts use the exhaust scenario's expectation-of-failure pattern
+# so `molecule test` exits 0 and verify.yml can assert on the captures.
 driver:
   name: default
   options:

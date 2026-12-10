@@ -40,6 +40,9 @@
       containers.podman.podman_image:
         name: ghcr.io/open-webui/open-webui
         state: present
+      # The post-run verification below reads the pulled image's Id from this
+      # registered result (design D1).
+      register: webui_pulled_image
 
     - name: Run new container from the latest image
       containers.podman.podman_container:
@@ -49,3 +52,49 @@
           - open-webui:/app/backend/data
         restart_policy: always
         network_mode: host
+
+    # Post-run serving verification (design D1): the December 2026 defect
+    # reported a successful job while the served container stayed on a stale
+    # image — in another user's podman store. A successful start task alone
+    # does not mean the update took effect, so verify the container the play
+    # just started exists in this store, is running, and runs the image the
+    # play just pulled; any mismatch fails the play (spec "Post-run serving
+    # verification").
+    - name: Gather the served container's info for post-run verification
+      containers.podman.podman_container_info:
+        name: open-webui
+      register: webui_served_container
+
+    - name: Verify exactly one open-webui container is in this podman store
+      ansible.builtin.assert:
+        that:
+          # Checked before any indexing: a real podman_container_info with a
+          # not-present name returns containers: [] (verified against the
+          # vendored 1.21.2 source), so this is the wrong-store failure mode.
+          - webui_served_container.containers | length == 1
+        fail_msg: >-
+          post-run verification failed: expected exactly one open-webui
+          container in the connected podman store, found
+          {{ webui_served_container.containers | length }}. The container may
+          be missing because the job connected to the wrong user's podman
+          store — the served container lives in root's store, which is why
+          this play pins ansible_user: root (see the identity comment at the
+          top of this file).
+
+    - name: Verify the open-webui container is running the image this play pulled
+      ansible.builtin.assert:
+        that:
+          # Guard before indexing (design D1's Risks guard): the pull result's
+          # image list must hold exactly one inspect dict, so a future
+          # collection shape change fails this loud assert instead of an
+          # indexing error.
+          - webui_pulled_image.image | length == 1
+          - webui_served_container.containers[0].State.Running
+          - webui_served_container.containers[0].Image == webui_pulled_image.image[0].Id
+        fail_msg: >-
+          post-run verification failed: the open-webui container is not
+          serving the image this play pulled —
+          State.Running={{ webui_served_container.containers[0].State.Running }},
+          container Image={{ webui_served_container.containers[0].Image }},
+          pulled Id={{ webui_pulled_image.image[0].Id }}. A successful
+          container start alone does not mean the update took effect.

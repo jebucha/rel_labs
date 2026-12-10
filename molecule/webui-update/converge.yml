@@ -1,22 +1,31 @@
 ---
 # Captures update_webui_podman.yml's contracts (spec
-# T-WEBUI-PODMAN-UPDATE-001 through -004) by running the real playbook once
+# T-WEBUI-PODMAN-UPDATE-001 through -008) by running the real playbook once
 # per case against the scenario-local stub containers.podman collection
-# (design D3). Four cases:
-#   present    -> -001 (steady-state recreate: the full sequence, with the
-#                 start carrying the volume, restart policy, and network
-#                 mode)
-#   missing    -> -002 (container and image absent: the remove
-#                 operation tolerates the not-found, and pull and start
-#                 still run)
-#   fail-pull  -> -003 (the stub fails the pull: the play must fail at the
-#                 pull task and no container start may follow)
-#   fail-start -> -004 (the stub fails the start: the play must fail at the
-#                 start task)
+# (design D3). Seven cases:
+#   present             -> -001 (steady-state recreate: the full sequence
+#                         with the post-start verification call, the start
+#                         carrying the volume, restart policy, and network
+#                         mode; -005's verification-call naming is asserted
+#                         on this same case)
+#   missing             -> -002 (container and image absent: the remove
+#                         operation tolerates the not-found, and pull, start,
+#                         and the verification still run)
+#   fail-pull           -> -003 (the stub fails the pull: the play must fail
+#                         at the pull task and no container start may follow)
+#   fail-start          -> -004 (the stub fails the start: the play must
+#                         fail at the start task)
+#   fail-verify         -> -006 (the stub reports the container not running:
+#                         the play must fail at the post-run verification)
+#   fail-verify-missing -> -007 (the stub reports no container: the play
+#                         must fail at the post-run verification)
+#   fail-verify-stale   -> -008 (the stub reports a running container on a
+#                         different image: the play must fail at the
+#                         post-run verification)
 #
 # Each case's playbook run happens in a nested ansible-playbook so converge
 # can pass the per-case control env vars the stubs read (design D3) and
-# capture the run's outcome. The two failure cases expect failure and
+# capture the run's outcome. The five failure cases expect failure and
 # capture it with block/rescue (the exhaust/vm-contract pattern) so
 # `molecule test` exits 0 and verify.yml can assert on it; a failure for an
 # unrelated reason is captured as-is and then fails verify, instead of being
@@ -90,10 +99,16 @@
         - case-missing.yml
         - case-fail-pull.yml
         - case-fail-start.yml
+        - case-fail-verify.yml
+        - case-fail-verify-missing.yml
+        - case-fail-verify-stale.yml
         - journal-present.jsonl
         - journal-missing.jsonl
         - journal-fail-pull.jsonl
         - journal-fail-start.jsonl
+        - journal-fail-verify.jsonl
+        - journal-fail-verify-missing.jsonl
+        - journal-fail-verify-stale.jsonl
 
     - name: Case present — the steady-state recreate (T-WEBUI-PODMAN-UPDATE-001)
       block:
@@ -287,4 +302,159 @@
                 - {{ line }}
               {% endfor %}
             dest: "{{ webui_update_state_dir }}/case-fail-start.yml"
+            mode: "0644"
+
+    - name: Case fail-verify — the not-running container fails the verification (T-WEBUI-PODMAN-UPDATE-006)
+      block:
+        - name: Run the real playbook with the stub told the container is not running
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - "{{ webui_update_staged_playbook }}"
+              - "-i"
+              - "{{ webui_update_inventory }}"
+              - "-e"
+              - "ansible_become=false"
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
+            WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-fail-verify.jsonl"
+            # The injected verification failure (design D3.2): the info stub
+            # reports the container as not running — the crash-looped shadow
+            # state — and the play's post-run verification must fail on it.
+            WEBUI_STUB_FAIL_VERIFY: "1"
+          register: webui_fail_verify_run
+      rescue:
+        # Same split as the fail-pull case: TASK lines on stdout, the failed
+        # task's detail (the verification assert's fail_msg) on stderr under
+        # display_failed_stderr. The stub journals the info call before the
+        # play consumes it, so the journal shows info as the last operation.
+        - name: Record the fail-verify case's captures
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/webui-update/converge.yml for the
+              # fail-verify case: the nested run failed (expected, by design)
+              # at the post-run verification and the stub's journal of the
+              # calls it received.
+              case: fail-verify
+              rc: {{ webui_fail_verify_run.rc }}
+              # The control env var the case ran with (set literally in the
+              # run task above): the stub was told the container is not
+              # running.
+              stub_fail_verify: "1"
+              # The nested run's output: stdout carries the TASK lines,
+              # stderr carries the failed task's detail (display_failed_stderr).
+              # verify asserts the run reached the verification task, its
+              # output carried the post-run verification failure with the
+              # rendered not-running state, and info was the last journaled
+              # operation.
+              stdout: {{ webui_fail_verify_run.stdout | to_json }}
+              stderr: {{ webui_fail_verify_run.stderr | to_json }}
+              journal:
+              {% for line in lookup('ansible.builtin.file', webui_update_state_dir ~ '/journal-fail-verify.jsonl').splitlines() %}
+                - {{ line }}
+              {% endfor %}
+            dest: "{{ webui_update_state_dir }}/case-fail-verify.yml"
+            mode: "0644"
+
+    - name: Case fail-verify-missing — the missing container fails the verification (T-WEBUI-PODMAN-UPDATE-007)
+      block:
+        - name: Run the real playbook with the stub told the container is missing
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - "{{ webui_update_staged_playbook }}"
+              - "-i"
+              - "{{ webui_update_inventory }}"
+              - "-e"
+              - "ansible_become=false"
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
+            WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-fail-verify-missing.jsonl"
+            # The injected verification failure (design D3.2): the info stub
+            # reports no container — the wrong-store state — and the play's
+            # post-run verification must fail on it.
+            WEBUI_STUB_FAIL_VERIFY: "missing"
+          register: webui_fail_verify_missing_run
+      rescue:
+        # Same split as the fail-pull case: TASK lines on stdout, the failed
+        # task's detail (the verification assert's fail_msg) on stderr under
+        # display_failed_stderr. The stub journals the info call before the
+        # play consumes it, so the journal shows info as the last operation.
+        - name: Record the fail-verify-missing case's captures
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/webui-update/converge.yml for the
+              # fail-verify-missing case: the nested run failed (expected, by
+              # design) at the post-run verification and the stub's journal
+              # of the calls it received.
+              case: fail-verify-missing
+              rc: {{ webui_fail_verify_missing_run.rc }}
+              # The control env var the case ran with (set literally in the
+              # run task above): the stub was told the container is missing.
+              stub_fail_verify: "missing"
+              # The nested run's output: stdout carries the TASK lines,
+              # stderr carries the failed task's detail (display_failed_stderr).
+              # verify asserts the run reached the verification task, its
+              # output carried the post-run verification failure naming the
+              # wrong-store trap, and info was the last journaled operation.
+              stdout: {{ webui_fail_verify_missing_run.stdout | to_json }}
+              stderr: {{ webui_fail_verify_missing_run.stderr | to_json }}
+              journal:
+              {% for line in lookup('ansible.builtin.file', webui_update_state_dir ~ '/journal-fail-verify-missing.jsonl').splitlines() %}
+                - {{ line }}
+              {% endfor %}
+            dest: "{{ webui_update_state_dir }}/case-fail-verify-missing.yml"
+            mode: "0644"
+
+    - name: Case fail-verify-stale — the stale image fails the verification (T-WEBUI-PODMAN-UPDATE-008)
+      block:
+        - name: Run the real playbook with the stub told the container runs a stale image
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - "{{ webui_update_staged_playbook }}"
+              - "-i"
+              - "{{ webui_update_inventory }}"
+              - "-e"
+              - "ansible_become=false"
+          environment:
+            ANSIBLE_COLLECTIONS_PATH: "{{ webui_update_collections_path }}"
+            WEBUI_STUB_JOURNAL: "{{ webui_update_state_dir }}/journal-fail-verify-stale.jsonl"
+            # The injected verification failure (design D3.2): the info stub
+            # reports a running container whose Image differs from the image
+            # the play pulled, and the play's post-run verification must fail
+            # on it.
+            WEBUI_STUB_FAIL_VERIFY: "stale"
+          register: webui_fail_verify_stale_run
+      rescue:
+        # Same split as the fail-pull case: TASK lines on stdout, the failed
+        # task's detail (the verification assert's fail_msg) on stderr under
+        # display_failed_stderr. The stub journals the info call before the
+        # play consumes it, so the journal shows info as the last operation.
+        - name: Record the fail-verify-stale case's captures
+          ansible.builtin.copy:
+            content: |
+              # Captured by molecule/webui-update/converge.yml for the
+              # fail-verify-stale case: the nested run failed (expected, by
+              # design) at the post-run verification and the stub's journal
+              # of the calls it received.
+              case: fail-verify-stale
+              rc: {{ webui_fail_verify_stale_run.rc }}
+              # The control env var the case ran with (set literally in the
+              # run task above): the stub was told the container runs a stale
+              # image.
+              stub_fail_verify: "stale"
+              # The nested run's output: stdout carries the TASK lines,
+              # stderr carries the failed task's detail (display_failed_stderr).
+              # verify asserts the run reached the verification task, its
+              # output carried the post-run verification failure with the
+              # rendered differing Image/Id values, and info was the last
+              # journaled operation.
+              stdout: {{ webui_fail_verify_stale_run.stdout | to_json }}
+              stderr: {{ webui_fail_verify_stale_run.stderr | to_json }}
+              journal:
+              {% for line in lookup('ansible.builtin.file', webui_update_state_dir ~ '/journal-fail-verify-stale.jsonl').splitlines() %}
+                - {{ line }}
+              {% endfor %}
+            dest: "{{ webui_update_state_dir }}/case-fail-verify-stale.yml"
             mode: "0644"

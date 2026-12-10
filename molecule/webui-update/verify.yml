@@ -1,6 +1,6 @@
 ---
 # Asserts update_webui_podman.yml's contracts against the captures
-# converge.yml recorded (spec T-WEBUI-PODMAN-UPDATE-001 through -004). The
+# converge.yml recorded (spec T-WEBUI-PODMAN-UPDATE-001 through -008). The
 # journal entries are the stub's record of every podman call the play made,
 # in order (design D3); the failure cases also carry the nested run's stdout
 # and stderr, which is where the failed task is identified — the outer play
@@ -16,17 +16,30 @@
 # point here):
 #   T-WEBUI-PODMAN-UPDATE-001 — the steady-state recreate runs the full
 #                               sequence (container remove, image remove,
-#                               image pull, container start)
+#                               image pull, container start, container info)
 #                               with the start carrying the volume, restart
 #                               policy, and network mode
 #   T-WEBUI-PODMAN-UPDATE-002 — the missing container and image are
-#                               tolerated: the play succeeds and pull and
-#                               start still run
+#                               tolerated: the play succeeds and pull,
+#                               start, and the verification still run
 #   T-WEBUI-PODMAN-UPDATE-003 — the image pull failure fails the play at
 #                               the pull task, with no container start
 #                               after the failed pull
 #   T-WEBUI-PODMAN-UPDATE-004 — the container start failure fails the play
 #                               at the start task
+#   T-WEBUI-PODMAN-UPDATE-005 — the steady-state run's post-start
+#                               verification call: info is the journal's
+#                               last operation and its journaled args name
+#                               is the list ['open-webui']
+#   T-WEBUI-PODMAN-UPDATE-006 — the not-running container fails the play at
+#                               the verification task, with the rendered
+#                               State.Running=False
+#   T-WEBUI-PODMAN-UPDATE-007 — the missing container fails the play at the
+#                               verification task, naming the wrong-store
+#                               identity trap
+#   T-WEBUI-PODMAN-UPDATE-008 — the stale image fails the play at the
+#                               verification task, with the rendered
+#                               differing Image/Id values
 
 - name: Verify the webui update contracts
   hosts: localhost
@@ -35,6 +48,12 @@
   vars:
     webui_update_state_dir: >-
       {{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/.molecule/{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME') }}
+    # The stubs' fixed fake image IDs — the same literals as the stub
+    # modules' STUB_IMAGE_ID / STUB_STALE_IMAGE_ID constants (the stubs are
+    # standalone entrypoints, so the literals are kept in sync by review,
+    # design D3.1). T-008 asserts the fail-verify-stale output renders both.
+    webui_stub_image_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    webui_stub_stale_image_id: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
   tasks:
     - name: Read the case captures
       ansible.builtin.slurp:
@@ -45,6 +64,9 @@
         - missing
         - fail-pull
         - fail-start
+        - fail-verify
+        - fail-verify-missing
+        - fail-verify-stale
 
     - name: Set the case facts
       ansible.builtin.set_fact:
@@ -53,9 +75,9 @@
       loop_control:
         label: "{{ item.item }}"
 
-    # The start operation's journal entry — the sequence's last call — so
-    # its volume, restart policy, and network mode can be asserted
-    # structurally.
+    # The start operation's journal entry — the sequence's fourth call, the
+    # info operation follows it — so its volume, restart policy, and network
+    # mode can be asserted structurally.
     - name: Set the start-operation fact
       ansible.builtin.set_fact:
         webui_start: "{{ webui_case_present.journal | selectattr('operation', 'equalto', 'start') | first }}"
@@ -65,11 +87,11 @@
         that:
           - webui_case_present.rc == 0
           # The full sequence, in order: container remove,
-          # image remove, image pull, container start.
+          # image remove, image pull, container start, container info.
           - webui_case_present.journal | map(attribute='module') | list ==
-            ['podman_container', 'podman_image', 'podman_image', 'podman_container']
+            ['podman_container', 'podman_image', 'podman_image', 'podman_container', 'podman_container_info']
           - webui_case_present.journal | map(attribute='operation') | list ==
-            ['absent', 'absent', 'pull', 'start']
+            ['absent', 'absent', 'pull', 'start', 'info']
           # The start runs the expected image under the expected name,
           # carrying the named volume, the restart policy, and the host
           # network mode.
@@ -89,12 +111,12 @@
           # fail the run (design D2).
           - webui_case_missing.stub_absent == 'container,image'
           - webui_case_missing.rc == 0
-          # The full sequence still ran: pull and start executed despite
-          # the not-found remove.
+          # The full sequence still ran: pull, start, and the verification
+          # executed despite the not-found remove.
           - webui_case_missing.journal | map(attribute='module') | list ==
-            ['podman_container', 'podman_image', 'podman_image', 'podman_container']
+            ['podman_container', 'podman_image', 'podman_image', 'podman_container', 'podman_container_info']
           - webui_case_missing.journal | map(attribute='operation') | list ==
-            ['absent', 'absent', 'pull', 'start']
+            ['absent', 'absent', 'pull', 'start', 'info']
         fail_msg: >-
           missing case: {{ webui_case_missing }}
 
@@ -143,3 +165,96 @@
           journal={{ webui_case_fail_start.journal }}
           stdout={{ webui_case_fail_start.stdout }}
           stderr={{ webui_case_fail_start.stderr }}
+
+    # The info operation's journal entry — the verification call the play
+    # makes after the start — so its target name can be asserted
+    # structurally.
+    - name: Set the info-operation fact
+      ansible.builtin.set_fact:
+        webui_info_op: "{{ webui_case_present.journal | selectattr('operation', 'equalto', 'info') | first }}"
+
+    - name: Assert the steady-state verification call (T-WEBUI-PODMAN-UPDATE-005)
+      ansible.builtin.assert:
+        that:
+          # info is the journal's last operation — after the start — and
+          # its journaled args name is the list ['open-webui']: the real
+          # module's name argument is a list, the playbook passes the
+          # scalar, and the stub journals the wrapped list. (The naming
+          # assertion lives here only, not in T-001.)
+          - webui_case_present.journal[-1].operation == 'info'
+          - webui_info_op.args.name == ['open-webui']
+        fail_msg: >-
+          present case verification call:
+          last={{ webui_case_present.journal[-1] }}
+          info={{ webui_info_op }}
+
+    - name: Assert the not-running verification failure (T-WEBUI-PODMAN-UPDATE-006)
+      ansible.builtin.assert:
+        that:
+          # The case ran with the stub told the container is not running,
+          # and the play failed (rc != 0).
+          - webui_case_fail_verify.stub_fail_verify == '1'
+          - webui_case_fail_verify.rc != 0
+          # It failed at the verification task: the run reached the
+          # running/image assert (its TASK line is on stdout) and reported
+          # the post-run verification failure there (on stderr under
+          # display_failed_stderr, so checked across both streams) with the
+          # rendered not-running state.
+          - "'TASK [Verify the open-webui container is running the image this play pulled]' in webui_case_fail_verify.stdout"
+          - "'post-run verification failed' in (webui_case_fail_verify.stdout ~ webui_case_fail_verify.stderr)"
+          - "'State.Running=False' in (webui_case_fail_verify.stdout ~ webui_case_fail_verify.stderr)"
+          # The journal agrees: info is the last operation.
+          - webui_case_fail_verify.journal[-1].operation == 'info'
+        fail_msg: >-
+          fail-verify case: rc={{ webui_case_fail_verify.rc }}
+          journal={{ webui_case_fail_verify.journal }}
+          stdout={{ webui_case_fail_verify.stdout }}
+          stderr={{ webui_case_fail_verify.stderr }}
+
+    - name: Assert the missing-container verification failure (T-WEBUI-PODMAN-UPDATE-007)
+      ansible.builtin.assert:
+        that:
+          # The case ran with the stub told the container is missing, and
+          # the play failed (rc != 0).
+          - webui_case_fail_verify_missing.stub_fail_verify == 'missing'
+          - webui_case_fail_verify_missing.rc != 0
+          # It failed at the verification task: the run reached the
+          # one-container assert (its TASK line is on stdout) and reported
+          # the post-run verification failure there, naming the identity
+          # trap (across both streams).
+          - "'TASK [Verify exactly one open-webui container is in this podman store]' in webui_case_fail_verify_missing.stdout"
+          - "'post-run verification failed' in (webui_case_fail_verify_missing.stdout ~ webui_case_fail_verify_missing.stderr)"
+          - "\"wrong user's podman store\" in (webui_case_fail_verify_missing.stdout ~ webui_case_fail_verify_missing.stderr)"
+          # The journal agrees: info is the last operation.
+          - webui_case_fail_verify_missing.journal[-1].operation == 'info'
+        fail_msg: >-
+          fail-verify-missing case: rc={{ webui_case_fail_verify_missing.rc }}
+          journal={{ webui_case_fail_verify_missing.journal }}
+          stdout={{ webui_case_fail_verify_missing.stdout }}
+          stderr={{ webui_case_fail_verify_missing.stderr }}
+
+    - name: Assert the stale-image verification failure (T-WEBUI-PODMAN-UPDATE-008)
+      ansible.builtin.assert:
+        that:
+          # The case ran with the stub told the container runs a stale
+          # image, and the play failed (rc != 0).
+          - webui_case_fail_verify_stale.stub_fail_verify == 'stale'
+          - webui_case_fail_verify_stale.rc != 0
+          # It failed at the verification task: the run reached the
+          # running/image assert (its TASK line is on stdout) and reported
+          # the post-run verification failure there (across both streams)
+          # with the rendered differing Image/Id values: the container
+          # reports the info stub's stale ID, the play pulled the image
+          # stub's ID, and the two literals differ.
+          - "'TASK [Verify the open-webui container is running the image this play pulled]' in webui_case_fail_verify_stale.stdout"
+          - "'post-run verification failed' in (webui_case_fail_verify_stale.stdout ~ webui_case_fail_verify_stale.stderr)"
+          - webui_stub_stale_image_id in (webui_case_fail_verify_stale.stdout ~ webui_case_fail_verify_stale.stderr)
+          - webui_stub_image_id in (webui_case_fail_verify_stale.stdout ~ webui_case_fail_verify_stale.stderr)
+          - webui_stub_image_id != webui_stub_stale_image_id
+          # The journal agrees: info is the last operation.
+          - webui_case_fail_verify_stale.journal[-1].operation == 'info'
+        fail_msg: >-
+          fail-verify-stale case: rc={{ webui_case_fail_verify_stale.rc }}
+          journal={{ webui_case_fail_verify_stale.journal }}
+          stdout={{ webui_case_fail_verify_stale.stdout }}
+          stderr={{ webui_case_fail_verify_stale.stderr }}

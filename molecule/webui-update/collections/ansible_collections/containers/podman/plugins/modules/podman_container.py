@@ -8,7 +8,7 @@
 # Every call is appended to a journal file as one JSON line —
 # {"module": ..., "operation": ..., "args": ...} — so the scenario's
 # verify.yml can assert the playbook's call sequence and arguments
-# (T-WEBUI-PODMAN-UPDATE-001 through -004). The journal path comes from the
+# (T-WEBUI-PODMAN-UPDATE-001 through -008). The journal path comes from the
 # WEBUI_STUB_JOURNAL environment variable; the stub refuses to run without
 # it, so a shadow miss or a missing env var surfaces as a loud failure
 # instead of a silently empty journal (design D3's risk note).

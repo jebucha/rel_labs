@@ -8,10 +8,15 @@
 # Every call is appended to a journal file as one JSON line —
 # {"module": ..., "operation": ..., "args": ...} — so the scenario's
 # verify.yml can assert the playbook's call sequence and arguments
-# (T-WEBUI-PODMAN-UPDATE-001 through -004). The journal path comes from the
+# (T-WEBUI-PODMAN-UPDATE-001 through -008). The journal path comes from the
 # WEBUI_STUB_JOURNAL environment variable; the stub refuses to run without
 # it, so a shadow miss or a missing env var surfaces as a loud failure
 # instead of a silently empty journal (design D3's risk note).
+#
+# The pull operation also returns the real module's result shape — `image`:
+# a list of image inspect dicts carrying the fixed fake digest STUB_IMAGE_ID
+# — so the playbook's post-run verification can match the served container's
+# Image against the image the play pulled (design D3.1).
 #
 # Control environment variables (the scenario's converge playbook sets them
 # per case, mirroring the stub-backed scenarios' MOLECULE_STUB_* knobs):
@@ -38,6 +43,13 @@ import json
 import os
 
 from ansible.module_utils.basic import AnsibleModule
+
+# The fixed fake image ID the pull operation reports as the pulled image's
+# inspect `Id` (bare sha256 hex, the way podman reports it). The info stub
+# (podman_container_info.py) defines the same literal as the served
+# container's `Image`; the stubs are standalone entrypoints, so the pair is
+# kept in sync by review (design D3.1).
+STUB_IMAGE_ID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 # The journal operation per module state. The stub models only the states
 # update_webui_podman.yml's sequence uses; anything else fails at argument
@@ -109,7 +121,27 @@ def main():
             msg="webui-update stub: image not present; no-op success",
         )
 
-    module.exit_json(changed=True, name=params["name"], operation=operation)
+    result = {
+        "changed": True,
+        "name": params["name"],
+        "operation": operation,
+    }
+    # The real module's pull result carries the pulled image's inspect data
+    # under `image` — a list of image inspect dicts (the collection's RETURN
+    # docs; job 332's live stdout confirmed the shape). The playbook's
+    # post-run verification reads the pulled image's Id from here (design
+    # D1/D3.1). Only the pull operation carries it: an absent operation
+    # removed the image, so there is nothing to report. The stub models the
+    # two inspect fields the scenario consumes; the real inspect carries
+    # more (see the vendored module's RETURN block).
+    if operation == "pull":
+        result["image"] = [
+            {
+                "Id": STUB_IMAGE_ID,
+                "RepoTags": [params["name"]],
+            },
+        ]
+    module.exit_json(**result)
 
 
 if __name__ == "__main__":

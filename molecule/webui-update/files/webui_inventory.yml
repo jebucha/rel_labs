@@ -3,8 +3,10 @@
 # D3): the real playbook targets the webui group, and here the group's
 # single host is aliased to a local connection, so the playbook runs against
 # localhost with no target host. The nested runs pass ansible_become=false
-# as an extra var — the play's become: yes would prompt for a sudo password
-# that does not exist here, and the stub modules need no root.
+# as an extra var: the play no longer carries become (it pins ansible_user:
+# root — see the playbook's identity comment), so the stub modules need no
+# root, and the extra var keeps a future become reintroduction from hanging
+# the nested runs on a sudo password that does not exist here.
 webui:
   hosts:
     webui-stub:
